@@ -894,7 +894,7 @@ Run:
 ```bash
 HOME="$TB_HOME" TTSBUDDY_API_KEY="$TTSBUDDY_API_KEY" \
   bin/ttsbuddy speak "Codex security JSON smoke $(date -u +%Y%m%dT%H%M%SZ)" \
-  --voice af_heart --json --no-download --timeout 10m >"$TB_OUT/speak-json.json"
+  --voice st_m1 --language en --json --no-download --timeout 10m >"$TB_OUT/speak-json.json"
 
 jq -e '.status == "completed" or .status == "processing"' "$TB_OUT/speak-json.json"
 jq -e '.audio_url or .status_url' "$TB_OUT/speak-json.json"
@@ -926,7 +926,7 @@ Wait at least 65 seconds after the prior POST to avoid rate-limit noise:
 sleep 65
 HOME="$TB_HOME" TTSBUDDY_API_KEY="$TTSBUDDY_API_KEY" \
   bin/ttsbuddy speak "Codex security download smoke $(date -u +%Y%m%dT%H%M%SZ)" \
-  --voice af_heart --timeout 10m -o "$TB_OUT/download-smoke.mp3"
+  --voice st_m1 --language en --timeout 10m -o "$TB_OUT/download-smoke.mp3"
 
 test -s "$TB_OUT/download-smoke.mp3"
 file "$TB_OUT/download-smoke.mp3"
@@ -942,7 +942,7 @@ Wait at least 65 seconds after the prior POST:
 sleep 65
 HOME="$TB_HOME" TTSBUDDY_API_KEY="$TTSBUDDY_API_KEY" \
   bin/ttsbuddy web "https://www.ttsbuddy.com/docs/" \
-  --voice af_heart --json --no-download --timeout 10m >"$TB_OUT/web-json.json"
+  --voice st_m1 --language en --json --no-download --timeout 10m >"$TB_OUT/web-json.json"
 
 jq -e '.status == "completed" or .status == "processing"' "$TB_OUT/web-json.json"
 jq -e '.audio_url or .status_url' "$TB_OUT/web-json.json"
