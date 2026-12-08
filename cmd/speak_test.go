@@ -975,6 +975,10 @@ func TestSpeakCanonicalizesAmericanEnglishAliasForRetainedVoice(t *testing.T) {
 	if len(receivedKeys) != 3 || receivedKeys[1] == "" || receivedKeys[1] != receivedKeys[2] {
 		t.Fatalf("auto-generated idempotency key was not stable: %q", receivedKeys)
 	}
+	legacyKey := api.GenerateFromContent("hello", "st_m1", 1.2, "en-us")
+	if receivedKeys[1] != legacyKey {
+		t.Fatalf("auto-generated key changed from the v0.16 en-us identity: got %q, want %q", receivedKeys[1], legacyKey)
+	}
 }
 
 func TestSpeakStillRejectsUnsupportedEnglishAndLanguageAliasesBeforePOST(t *testing.T) {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ngelik/ttsbuddy-cli/internal/api"
 )
 
 func TestWebCommandSendsWebpagePayloadWithoutImplicitPreferences(t *testing.T) {
@@ -224,10 +226,10 @@ func TestWebCanonicalizesCombinedVoiceAliasBeforeSubmission(t *testing.T) {
 
 func TestWebCanonicalizesAmericanEnglishForRetainedVoiceAndPreservesRetryKey(t *testing.T) {
 	var received map[string]interface{}
-	var receivedKey string
+	var receivedKeys []string
 	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			receivedKey = r.Header.Get("Idempotency-Key")
+			receivedKeys = append(receivedKeys, r.Header.Get("Idempotency-Key"))
 			if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
 				t.Fatal(err)
 			}
@@ -235,13 +237,24 @@ func TestWebCanonicalizesAmericanEnglishForRetainedVoiceAndPreservesRetryKey(t *
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "web-en-us", "audio_url": "https://example.amazonaws.com/audio.mp3"})
 	}))
 	env := append(envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
-	r := runCLI(t, env, "web", "https://example.com/article", "--voice", "st_m1", "--language", "en-US", "--idempotency-key", "owner-web-retry-key", "--no-download")
+	r := runCLI(t, env, "web", "https://example.com/article", "--voice", "st_m1", "--language", "en-US", "--speed", "1.2", "--idempotency-key", "owner-web-retry-key", "--no-download")
 	assertExitCode(t, r, 0)
 	if received["voice"] != "st_m1" || received["language"] != "en" {
 		t.Fatalf("request was not canonicalized: %#v", received)
 	}
-	if receivedKey != "owner-web-retry-key" {
-		t.Fatalf("idempotency key changed: %q", receivedKey)
+	if len(receivedKeys) != 1 || receivedKeys[0] != "owner-web-retry-key" {
+		t.Fatalf("supplied idempotency key changed: %q", receivedKeys)
+	}
+	for range 2 {
+		r = runCLI(t, env, "web", "https://example.com/article", "--voice", "st_m1", "--language", "en-US", "--speed", "1.2", "--no-download")
+		assertExitCode(t, r, 0)
+	}
+	if len(receivedKeys) != 3 || receivedKeys[1] != receivedKeys[2] {
+		t.Fatalf("auto-generated web retry key was not stable: %q", receivedKeys)
+	}
+	legacyKey := api.GenerateFromContent("https://example.com/article\nReadable article text for the web command test.", "st_m1", 1.2, "en-us")
+	if receivedKeys[1] != legacyKey {
+		t.Fatalf("web retry key changed from the v0.16 en-us identity: got %q, want %q", receivedKeys[1], legacyKey)
 	}
 }
 
