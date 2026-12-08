@@ -741,11 +741,11 @@ func TestDownloadRedirectToInsecure(t *testing.T) {
 }
 
 func TestDownloadAudioSizeLimit(t *testing.T) {
-	// Server streams more data than maxAudioSize
+	const testLimit = int64(10 * 1024)
+	// The test limit keeps this regression small; production still uses maxAudioSize.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Write maxAudioSize + 100 bytes
 		chunk := make([]byte, 1024)
-		for i := int64(0); i <= maxAudioSize/1024+1; i++ {
+		for i := int64(0); i <= testLimit/1024+1; i++ {
 			if _, err := w.Write(chunk); err != nil {
 				return
 			}
@@ -757,7 +757,7 @@ func TestDownloadAudioSizeLimit(t *testing.T) {
 	tmp := t.TempDir()
 	dest := filepath.Join(tmp, "big.mp3")
 
-	err := client.DownloadAudio(context.Background(), srv.URL, dest)
+	_, err := client.downloadAudioWithLimit(context.Background(), srv.URL, dest, testLimit)
 	if err == nil {
 		t.Fatal("expected error for oversize download")
 	}
@@ -831,7 +831,7 @@ func TestFetchVoices(t *testing.T) {
 		if r.URL.Path != "/api/v1/voices" {
 			t.Errorf("expected /api/v1/voices, got %s", r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`[{"id":"af_heart","name":"Heart","gender":"Female","language":"English"}]`))
+		_, _ = w.Write([]byte(`[{"id":"st_m1","name":"M1","gender":"Male","language":"American English","language_code":"en","engine":"supertonic"}]`))
 	}))
 	defer srv.Close()
 
@@ -840,8 +840,8 @@ func TestFetchVoices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchVoices error: %v", err)
 	}
-	if len(voices) != 1 || voices[0].ID != "af_heart" {
-		t.Errorf("expected af_heart, got %+v", voices)
+	if len(voices) != 1 || voices[0].ID != "st_m1" {
+		t.Errorf("expected st_m1, got %+v", voices)
 	}
 }
 
@@ -857,7 +857,7 @@ func TestFetchVoicesFollowsPublicRedirectWithEmptyAPIURL(t *testing.T) {
 			if r.Header.Get("Authorization") != "" {
 				t.Fatalf("unexpected Authorization header on public voices request: %q", r.Header.Get("Authorization"))
 			}
-			_, _ = w.Write([]byte(`[{"id":"af_heart","name":"Heart","gender":"Female","language":"English"}]`))
+			_, _ = w.Write([]byte(`[{"id":"st_m1","name":"M1","gender":"Male","language":"American English","language_code":"en","engine":"supertonic"}]`))
 		default:
 			t.Errorf("unexpected path: %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -873,8 +873,8 @@ func TestFetchVoicesFollowsPublicRedirectWithEmptyAPIURL(t *testing.T) {
 	if finalHits != 1 {
 		t.Fatalf("expected final voices endpoint to be reached once, got %d", finalHits)
 	}
-	if len(voices) != 1 || voices[0].ID != "af_heart" {
-		t.Errorf("expected af_heart, got %+v", voices)
+	if len(voices) != 1 || voices[0].ID != "st_m1" {
+		t.Errorf("expected st_m1, got %+v", voices)
 	}
 }
 

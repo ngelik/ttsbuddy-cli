@@ -37,14 +37,8 @@ func TestFilterVoicesNormalizesFiltersAndKeepsEmptyMatchesEmpty(t *testing.T) {
 		}
 	}
 
-	kokoro := FilterVoices(voices, "a", "KOKORO")
-	if len(kokoro) == 0 {
-		t.Fatal("Kokoro filter should match curated American English voices")
-	}
-	for _, voice := range kokoro {
-		if voice.LanguageCode != "a" || voice.Engine != kokoroEngine {
-			t.Fatalf("unexpected Kokoro voice: %+v", voice)
-		}
+	if got := FilterVoices(voices, "zh", ""); len(got) != 0 {
+		t.Fatalf("unsupported language should produce no matches, got %d", len(got))
 	}
 
 	if got := FilterVoices(voices, "zz", ""); len(got) != 0 {
@@ -86,100 +80,127 @@ func TestCuratedVoices(t *testing.T) {
 			t.Errorf("voice[%d] (%s) has empty Language", i, v.ID)
 		}
 	}
-	// First voice should be af_heart (default)
-	if voices[0].ID != "af_heart" {
-		t.Errorf("first voice should be af_heart, got %s", voices[0].ID)
+	if len(voices) != 310 {
+		t.Fatalf("curated catalog contains %d rows, want 310 retained pairs", len(voices))
+	}
+	if voices[0].ID != "st_m1" || voices[0].LanguageCode != "en" {
+		t.Errorf("first voice should be st_m1/en, got %+v", voices[0])
 	}
 
 	foundFrenchM1 := false
 	foundKoreanF1 := false
 	for _, v := range voices {
-		if v.ID == "st_m1" && v.Name == "Louis" && v.Language == "French" && v.LanguageCode == "fr" && v.Quality == "Fast" {
+		if v.ID == "st_m1" && v.Name == "Louis" && v.Language == "French" && v.LanguageCode == "fr" {
 			foundFrenchM1 = true
 		}
-		if v.ID == "st_f1" && v.Name == "서연" && v.Language == "Korean" && v.LanguageCode == "ko" && v.Quality == "Fast" {
+		if v.ID == "st_f1" && v.Name == "서연" && v.Language == "Korean" && v.LanguageCode == "ko" {
 			foundKoreanF1 = true
 		}
 	}
 	if !foundFrenchM1 {
-		t.Error("curated voices should include st_m1 French Fast mode named Louis")
+		t.Error("curated voices should include the st_m1 French mode named Louis")
 	}
 	if !foundKoreanF1 {
-		t.Error("curated voices should include st_f1 Korean Fast mode named 서연")
+		t.Error("curated voices should include the st_f1 Korean mode named 서연")
+	}
+}
+
+func TestRetainedVoicesFiltersMixedAndContradictoryRows(t *testing.T) {
+	voices := RetainedVoices([]Voice{
+		{ID: "af_heart", LanguageCode: "a", Engine: "kokoro"},
+		{ID: "st_m1", LanguageCode: "en", Engine: "kokoro"},
+		{ID: "st_m2", LanguageCode: "zh", Engine: "supertonic"},
+		{ID: "m1", LanguageCode: "fr", Engine: "supertonic"},
+	})
+	if len(voices) != 1 || voices[0].ID != "st_m1" || voices[0].LanguageCode != "fr" {
+		t.Fatalf("retained voice rows = %+v, want only canonical st_m1/fr", voices)
 	}
 }
 
 func TestParseVoiceResponseArray(t *testing.T) {
 	raw := json.RawMessage(`[
-		{"id": "af_heart", "name": "Heart", "gender": "Female", "language": "English"},
-		{"id": "bf_emma", "name": "Emma", "gender": "Female", "language": "British English"}
+		{"id":"st_m1","name":"M1","gender":"Male","language":"American English","language_code":"en","engine":"supertonic"},
+		{"id":"st_f2","name":"F2","gender":"Female","language":"French","language_code":"fr","engine":"supertonic"}
 	]`)
 	voices, err := parseVoiceResponse(raw)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(voices) != 2 {
-		t.Fatalf("expected 2 voices, got %d", len(voices))
+	if len(voices) != 2 || voices[0].ID != "st_m1" || voices[1].ID != "st_f2" {
+		t.Fatalf("expected two retained voices, got %+v", voices)
 	}
-	if voices[0].ID != "af_heart" {
-		t.Errorf("first voice ID: got %q", voices[0].ID)
-	}
-	if voices[1].Name != "Emma" {
-		t.Errorf("second voice Name: got %q", voices[1].Name)
-	}
-	if voices[0].Engine != kokoroEngine {
-		t.Errorf("missing inferred Kokoro engine: got %q", voices[0].Engine)
-	}
-	if voices[0].MinSpeed == nil || *voices[0].MinSpeed != AcceptedSpeedMin {
-		t.Errorf("missing accepted speed metadata: %+v", voices[0])
+	if voices[0].Engine != supertonicEngine || voices[0].MinSpeed == nil || *voices[0].MinSpeed != AcceptedSpeedMin {
+		t.Errorf("missing current engine or speed metadata: %+v", voices[0])
 	}
 }
 
-func TestParseVoiceResponseLeavesUnknownEngineUnset(t *testing.T) {
-	raw := json.RawMessage(`[{"id": "xx_custom", "name": "Custom", "gender": "Other", "language": "Test"}]`)
+func TestParseVoiceResponseDropsUnknownEngineAndRetiredRows(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"id":"st_m1","name":"M1","gender":"Male","language_code":"en","engine":"phonon"},
+		{"id":"af_heart","name":"Heart","gender":"Female","language_code":"en","engine":"kokoro"}
+	]`)
+	if _, err := parseVoiceResponse(raw); err == nil {
+		t.Fatal("catalog with no retained voices should return an error")
+	}
+}
+
+func TestParseVoiceResponseCanonicalAliasesAndContradictions(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"voice_id":"st_m1","code":"M1","id":"m1","name":"M1","gender":"Male","language_code":"en","engine":"supertonic"},
+		{"voice_id":"st_m1","code":"st_m2","name":"conflict","language_code":"fr","engine":"supertonic"},
+		{"voice_id":"st_m1","name":"wrong engine","language_code":"fr","engine":"kokoro"}
+	]`)
 	voices, err := parseVoiceResponse(raw)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(voices) != 1 {
-		t.Fatalf("expected one voice, got %d", len(voices))
-	}
-	if voices[0].Engine != "" {
-		t.Fatalf("unknown voice should omit engine metadata, got %q", voices[0].Engine)
+	if len(voices) != 1 || voices[0].ID != "st_m1" || voices[0].LanguageCode != "en" {
+		t.Fatalf("only the consistent retained alias row should remain, got %+v", voices)
 	}
 }
 
-func TestParseVoiceResponseCodeKey(t *testing.T) {
-	// The live API uses "code" as the voice ID key
-	raw := json.RawMessage(`[{"code": "af_heart", "name": "Madison", "gender": "female", "language": "American English"}]`)
+func TestParseVoiceResponseWrapperAndExtraFields(t *testing.T) {
+	raw := json.RawMessage(`{"voices":[{"id":"st_m1","name":"M1","gender":"Male","language_code":"en","engine":"supertonic","unknown_field":42,"nested":{"a":1}}]}`)
+	voices, err := parseVoiceResponse(raw)
+	if err != nil || len(voices) != 1 || voices[0].ID != "st_m1" {
+		t.Fatalf("wrapper/extra fields should parse retained row: voices=%+v err=%v", voices, err)
+	}
+}
+
+func TestParseVoiceResponseExpandsOnlyCanonicalSupportedLanguages(t *testing.T) {
+	raw := json.RawMessage(`{"voices":[{"code":"st_m1","name":"M1","gender":"Male","language":"Multilingual","language_code":"en","engine":"supertonic","supported_language_codes":["en","fr","en","zh","na"]}]}`)
 	voices, err := parseVoiceResponse(raw)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(voices) != 1 || voices[0].ID != "af_heart" {
-		t.Errorf("expected af_heart via code key, got %+v", voices)
+	if len(voices) != 2 || voices[0].LanguageCode != "en" || voices[1].LanguageCode != "fr" {
+		t.Fatalf("unsupported or duplicate language modes survived: %+v", voices)
 	}
 }
 
-func TestParseVoiceResponseAltKeys(t *testing.T) {
-	raw := json.RawMessage(`[{"voice_id": "af_heart", "name": "Heart"}]`)
+func TestParseVoiceResponseCanonicalizesShortAlias(t *testing.T) {
+	raw := json.RawMessage(`{"voices":[{"voice_id":"st_f1","code":"F1","name":"F1","gender":"Female","language_code":"en","engine":"supertonic","supported_language_codes":["en","fr"]}]}`)
 	voices, err := parseVoiceResponse(raw)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(voices) != 1 || voices[0].ID != "af_heart" {
-		t.Errorf("expected af_heart via voice_id key, got %+v", voices)
+	if len(voices) != 2 || voices[0].ID != "st_f1" || voices[0].Name != "Ava" || voices[1].Name != "Camille" {
+		t.Fatalf("short alias was not normalized to retained display names: %+v", voices)
 	}
 }
 
-func TestParseVoiceResponseWrapper(t *testing.T) {
-	raw := json.RawMessage(`{"voices": [{"id": "af_heart", "name": "Heart"}]}`)
-	voices, err := parseVoiceResponse(raw)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func TestRetainedSelectionValidation(t *testing.T) {
+	if !IsRetainedLanguageCode(" FR ") || IsRetainedLanguageCode("zh") || IsRetainedLanguageCode("na") {
+		t.Fatal("language validation should normalize retained codes and reject unsupported codes")
 	}
-	if len(voices) != 1 || voices[0].ID != "af_heart" {
-		t.Errorf("expected af_heart via wrapper, got %+v", voices)
+	if !IsRetainedVoiceLanguagePair("M1+A", "FR") || !IsRetainedVoiceLanguagePair("st_m1", "en") {
+		t.Fatal("current canonical IDs and aliases should validate")
+	}
+	if IsRetainedVoiceLanguagePair("af_heart", "en") || IsRetainedVoiceLanguagePair("unknown", "en") {
+		t.Fatal("retired and unknown voice IDs should not validate")
+	}
+	if got := CanonicalVoiceID(" M1+A "); got != "st_m1" {
+		t.Fatalf("canonical alias = %q, want st_m1", got)
 	}
 }
 
@@ -204,111 +225,40 @@ func TestParseVoiceResponseJunkArray(t *testing.T) {
 }
 
 func TestParseVoiceResponseExtraFields(t *testing.T) {
-	raw := json.RawMessage(`[{"id": "af_heart", "name": "Heart", "unknown_field": 42, "nested": {"a": 1}}]`)
+	raw := json.RawMessage(`[{"id": "st_m1", "name": "M1", "language_code": "en", "engine": "supertonic", "unknown_field": 42, "nested": {"a": 1}}]`)
 	voices, err := parseVoiceResponse(raw)
 	if err != nil {
 		t.Fatalf("should tolerate extra fields: %v", err)
 	}
-	if len(voices) != 1 || voices[0].ID != "af_heart" {
-		t.Errorf("expected af_heart, got %+v", voices)
+	if len(voices) != 1 || voices[0].ID != "st_m1" {
+		t.Errorf("expected st_m1, got %+v", voices)
 	}
 }
 
 func TestParseVoiceResponseExpandsSupertonicLanguageModes(t *testing.T) {
-	raw := json.RawMessage(`{
-		"voices": [
-			{
-				"code": "ff_siwis",
-				"name": "Camille",
-				"gender": "female",
-				"language": "French",
-				"language_code": "f"
-			},
-			{
-				"code": "st_m1",
-				"name": "M1",
-				"gender": "male",
-				"language": "Multilingual",
-				"language_code": "en",
-				"engine": "supertonic",
-				"supported_language_codes": ["en", "fr", "de", "na"]
-			}
-		]
-	}`)
+	raw := json.RawMessage(`{"voices":[{"code":"st_m1","name":"M1","gender":"male","language":"Multilingual","language_code":"en","engine":"supertonic","supported_language_codes":["en","fr","de","na","zh"]}]}`)
 	voices, err := parseVoiceResponse(raw)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-
-	assertVoiceMode := func(id, name, language, languageCode string) {
+	if len(voices) != 3 {
+		t.Fatalf("expected exactly three canonical language modes, got %+v", voices)
+	}
+	assertVoiceMode := func(name, language, languageCode string) {
 		t.Helper()
 		for _, voice := range voices {
-			if voice.ID == id && voice.Name == name && voice.Language == language && voice.LanguageCode == languageCode {
+			if voice.ID == "st_m1" && voice.Name == name && voice.Language == language && voice.LanguageCode == languageCode {
 				return
 			}
 		}
-		t.Fatalf("missing voice mode id=%s name=%s language=%s languageCode=%s in %+v", id, name, language, languageCode, voices)
+		t.Fatalf("missing voice mode name=%s language=%s code=%s in %+v", name, language, languageCode, voices)
 	}
-
-	assertVoiceMode("ff_siwis", "Camille", "French", "f")
-	assertVoiceMode("st_m1", "Liam", "American English", "en")
-	assertVoiceMode("st_m1", "Louis", "French", "fr")
-	assertVoiceMode("st_m1", "Noah", "German", "de")
-
+	assertVoiceMode("Liam", "American English", "en")
+	assertVoiceMode("Louis", "French", "fr")
+	assertVoiceMode("Noah", "German", "de")
 	for _, voice := range voices {
-		if voice.LanguageCode == "na" || voice.Language == "Multilingual" {
-			t.Fatalf("voice response should not expose %q/%q", voice.Language, voice.LanguageCode)
-		}
-	}
-}
-
-func TestParseVoiceResponseCanonicalizesSupertonicAliases(t *testing.T) {
-	raw := json.RawMessage(`{
-		"voices": [
-			{
-				"voice_id": "st_f1",
-				"code": "F1",
-				"name": "F1",
-				"gender": "female",
-				"language": "Multilingual",
-				"language_code": "en",
-				"engine": "supertonic",
-				"supported_language_codes": ["en", "fr"]
-			},
-			{
-				"voice_id": "st_m1",
-				"code": "M1",
-				"name": "M1",
-				"gender": "male",
-				"language": "Multilingual",
-				"language_code": "en",
-				"engine": "supertonic",
-				"supported_language_codes": ["en", "fr"]
-			}
-		]
-	}`)
-	voices, err := parseVoiceResponse(raw)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	assertVoiceMode := func(id, name, language, languageCode string) {
-		t.Helper()
-		for _, voice := range voices {
-			if voice.ID == id && voice.Name == name && voice.Language == language && voice.LanguageCode == languageCode {
-				return
-			}
-		}
-		t.Fatalf("missing voice mode id=%s name=%s language=%s languageCode=%s in %+v", id, name, language, languageCode, voices)
-	}
-
-	assertVoiceMode("st_f1", "Ava", "American English", "en")
-	assertVoiceMode("st_m1", "Liam", "American English", "en")
-	assertVoiceMode("st_m1", "Louis", "French", "fr")
-
-	for _, voice := range voices {
-		if voice.ID == "F1" || voice.ID == "M1" || voice.Name == "F1" || voice.Name == "M1" {
-			t.Fatalf("Supertonic aliases should be canonicalized before display: %+v", voice)
+		if voice.LanguageCode == "na" || voice.LanguageCode == "zh" || voice.Language == "Multilingual" {
+			t.Fatalf("unsupported language mode survived: %+v", voice)
 		}
 	}
 }

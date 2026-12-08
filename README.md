@@ -2,7 +2,7 @@
 
 Convert text, Markdown files, and webpages to MP3 with the [TTS Buddy](https://www.ttsbuddy.com) API. Use it interactively, in shell scripts, or with AI agents.
 
-- Choose Kokoro voices or multilingual Supertonic Fast voices.
+- Choose from 10 Supertonic voice styles across 31 supported languages.
 - Read inline text, files, or stdin; extract readable articles from webpages.
 - Save audio locally, return JSON, and recover existing jobs without submitting them again.
 - Sign in through a browser or email, or use credentials for automation.
@@ -75,7 +75,7 @@ ttsbuddy status <job_id> --watch --json
 ttsbuddy download <job_id> --output recovered.mp3 --json
 ```
 
-For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. `--language` selects a language mode for Supertonic (`st_*`) voices; choose a Kokoro voice for its native language.
+For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. `--language` selects one of the supported language modes for the current Supertonic (`st_*`) catalog.
 
 ## Commands
 

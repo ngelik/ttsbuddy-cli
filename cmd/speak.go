@@ -133,6 +133,9 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 
 	// 4. Resolve voice and speed
 	voice := resolved.Voice
+	if canonicalVoice := api.CanonicalVoiceID(voice); canonicalVoice != "" {
+		voice = canonicalVoice
+	}
 	speed := resolved.Speed
 	language := strings.ToLower(strings.TrimSpace(resolved.Language))
 
@@ -150,7 +153,7 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 			language = config.DefaultLanguage
 		}
 	} else if languageExplicit {
-		return &exitError{code: 2, msg: "--language is only supported with Supertonic st_* voices; choose a Kokoro voice for its native language"}
+		return &exitError{code: 2, msg: "--language must be a supported language code for the selected current voice"}
 	} else {
 		language = ""
 	}
@@ -165,6 +168,12 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 		} else {
 			idemKey = api.GenerateFromContent(text, voice, speed, language)
 		}
+	}
+	// Idempotency keys do not prove that a request was previously accepted.
+	// Reject retired tuples before POST; accepted historical work remains
+	// available through its owner-bound job ID and status/download commands.
+	if !api.IsRetainedVoiceLanguagePair(voice, orDefaultLanguage(language)) {
+		return &exitError{code: 2, msg: "selected voice and language are no longer available; choose a voice-language pair from `ttsbuddy voices`"}
 	}
 
 	// 6. Create API client
@@ -216,6 +225,13 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 
 	allowFreshDownloadRetry := speakIdempotencyKey == "" && !fromStdin && !flagJSON && !speakNoDownload
 	return handleSpeakResponse(ctx, client, req, resp, status, resolved, allowFreshDownloadRetry)
+}
+
+func orDefaultLanguage(language string) string {
+	if strings.TrimSpace(language) == "" {
+		return config.DefaultLanguage
+	}
+	return language
 }
 
 func handleSpeakResponse(ctx context.Context, client *api.Client, req api.SpeakRequest, resp *api.TTSResponse, status int, resolved *config.ResolvedConfig, allowFreshDownloadRetry bool) error {
