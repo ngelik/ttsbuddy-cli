@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -951,27 +952,36 @@ func TestSpeakSupertonicLanguageFlag(t *testing.T) {
 func TestSpeakCanonicalizesAmericanEnglishAliasForRetainedVoice(t *testing.T) {
 	var received map[string]interface{}
 	var receivedKeys []string
+	var receivedMu sync.Mutex
 	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			receivedKeys = append(receivedKeys, r.Header.Get("Idempotency-Key"))
-			if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			var body map[string]interface{}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Fatal(err)
 			}
+			receivedMu.Lock()
+			receivedKeys = append(receivedKeys, r.Header.Get("Idempotency-Key"))
+			received = body
+			receivedMu.Unlock()
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "en-us-job", "audio_url": sameOriginAudioURL(r)})
 	}))
 	r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "st_m1", "--language", "en-US", "--idempotency-key", "owner-retry-key", "--no-download")
 	assertExitCode(t, r, 0)
+	receivedMu.Lock()
 	if received["voice"] != "st_m1" || received["language"] != "en" {
 		t.Fatalf("request was not canonicalized: %#v", received)
 	}
 	if len(receivedKeys) != 1 || receivedKeys[0] != "owner-retry-key" {
 		t.Fatalf("supplied idempotency key changed: %q", receivedKeys)
 	}
+	receivedMu.Unlock()
 	for range 2 {
 		r = runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "st_m1", "--language", "en-US", "--no-download")
 		assertExitCode(t, r, 0)
 	}
+	receivedMu.Lock()
+	defer receivedMu.Unlock()
 	if len(receivedKeys) != 3 || receivedKeys[1] == "" || receivedKeys[1] != receivedKeys[2] {
 		t.Fatalf("auto-generated idempotency key was not stable: %q", receivedKeys)
 	}

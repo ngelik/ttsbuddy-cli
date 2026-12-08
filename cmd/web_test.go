@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -227,28 +228,37 @@ func TestWebCanonicalizesCombinedVoiceAliasBeforeSubmission(t *testing.T) {
 func TestWebCanonicalizesAmericanEnglishForRetainedVoiceAndPreservesRetryKey(t *testing.T) {
 	var received map[string]interface{}
 	var receivedKeys []string
+	var receivedMu sync.Mutex
 	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			receivedKeys = append(receivedKeys, r.Header.Get("Idempotency-Key"))
-			if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			var body map[string]interface{}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Fatal(err)
 			}
+			receivedMu.Lock()
+			receivedKeys = append(receivedKeys, r.Header.Get("Idempotency-Key"))
+			received = body
+			receivedMu.Unlock()
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "web-en-us", "audio_url": "https://example.amazonaws.com/audio.mp3"})
 	}))
 	env := append(envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
 	r := runCLI(t, env, "web", "https://example.com/article", "--voice", "st_m1", "--language", "en-US", "--speed", "1.2", "--idempotency-key", "owner-web-retry-key", "--no-download")
 	assertExitCode(t, r, 0)
+	receivedMu.Lock()
 	if received["voice"] != "st_m1" || received["language"] != "en" {
 		t.Fatalf("request was not canonicalized: %#v", received)
 	}
 	if len(receivedKeys) != 1 || receivedKeys[0] != "owner-web-retry-key" {
 		t.Fatalf("supplied idempotency key changed: %q", receivedKeys)
 	}
+	receivedMu.Unlock()
 	for range 2 {
 		r = runCLI(t, env, "web", "https://example.com/article", "--voice", "st_m1", "--language", "en-US", "--speed", "1.2", "--no-download")
 		assertExitCode(t, r, 0)
 	}
+	receivedMu.Lock()
+	defer receivedMu.Unlock()
 	if len(receivedKeys) != 3 || receivedKeys[1] != receivedKeys[2] {
 		t.Fatalf("auto-generated web retry key was not stable: %q", receivedKeys)
 	}
