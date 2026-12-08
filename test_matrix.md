@@ -22,7 +22,7 @@ Check each item after verifying. Run `make test` for unit tests, `make test-live
 
 ## Request Parameters
 - [ ] Default voice (`st_m1`) and speed (`1.2`)
-- [ ] Custom voice: `-v bf_emma`
+- [ ] Custom voice: `-v st_m2`
 - [ ] Custom speed: `-s 0.8`
 - [ ] Speed out of range: `-s 2.0` → exit 2
 - [ ] `st_*` voice speed: `-v st_m1 -s 1.3` → requests 1.3 without capping
@@ -85,7 +85,7 @@ Check each item after verifying. Run `make test` for unit tests, `make test-live
 - [ ] Gate matrix — unset/false/malformed flag, malformed allowlist, included/excluded verified user; GET/DELETE/Agent TTS remain unaffected
 - [ ] Existing permanent `api_key` remains byte-for-byte unchanged through login/logout
 - [ ] Temporary config directory/file modes are `0700`/`0600`; final local/server cleanup is confirmed
-- [ ] `ttsbuddy voices` — offline curated list with Kokoro voices plus Supertonic Fast language modes, native names, and no raw `F1`/`M1` labels
+- [ ] `ttsbuddy voices` — offline curated list with 310 retained pairs, localized names, and no raw `F1`/`M1` labels
 - [ ] `ttsbuddy voices --all` — live catalog fetch; Supertonic alias rows such as `code=F1` and `voice_id=st_f1` still display native names
 - [ ] `ttsbuddy voices --all` (upstream down) — fallback to curated + warning
 - [ ] `ttsbuddy voices --json` — JSON array output

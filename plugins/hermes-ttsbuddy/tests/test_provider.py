@@ -151,8 +151,10 @@ if "voices" in argv:
         print("unexpected online catalog", file=sys.stderr)
         sys.exit(3)
     print(json.dumps([
-        {"id": "af_heart", "name": "Madison", "language": "American English", "gender": "Female"},
+        {"id": "st_m1", "name": "Liam", "language": "American English", "gender": "Male"},
         {"id": "st_f1", "name": "Ava", "language": "French", "gender": "Female"},
+        {"id": "af_heart", "name": "Retired", "language": "American English", "gender": "Female"},
+        {"id": "bf_emma", "name": "Retired British", "language": "English", "gender": "Female"},
     ]))
     sys.exit(0)
 
@@ -183,7 +185,7 @@ if "download" in argv:
         "success": True,
         "status": "completed",
         "job_id": job_id,
-        "audio": {"format": "mp3", "voice": "af_heart"},
+        "audio": {"format": "mp3", "voice": "st_m1"},
         "download": {
             "path": reported_path,
             "bytes": 1 if mode == "download_wrong_bytes" else (output.stat().st_size if output.exists() else 0),
@@ -230,7 +232,7 @@ payload = {
     "success": True,
     "status": "completed",
     "job_id": "job_success123",
-    "audio": {"format": "mp3", "voice": "af_heart"},
+    "audio": {"format": "mp3", "voice": "st_m1"},
     "download": {"path": reported_path, "bytes": size},
 }
 if mode == "missing_metadata":
@@ -630,7 +632,7 @@ class ProviderTests(unittest.TestCase):
             TTSBUDDY_EXECUTION_CONTEXT="robot",
             TTSBUDDY_TTS_API_BASE_URL="https://demo.example.invalid",
         ), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_profile_alpha"}):
-            output = self._synthesize(voice="af_heart", speed=0.9, format="opus")
+            output = self._synthesize(voice="st_m1", speed=0.9, format="opus")
 
         self.assertEqual(output, str((self.root / "speech.mp3").absolute()))
         self.assertEqual(Path(output).read_bytes(), b"ID3-test-audio")
@@ -644,7 +646,7 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("--output", argv)
         self.assertIn("--json", argv)
         self.assertEqual(argv[argv.index("--execution-context") + 1], "agent")
-        self.assertEqual(argv[argv.index("--voice") + 1], "af_heart")
+        self.assertEqual(argv[argv.index("--voice") + 1], "st_m1")
         self.assertEqual(argv[argv.index("--speed") + 1], "0.9")
         self.assertEqual(argv[argv.index("--timeout") + 1], "30s")
         self.assertRegex(argv[argv.index("--idempotency-key") + 1], provider_module._SAFE_IDEMPOTENCY_KEY)
@@ -699,7 +701,10 @@ class ProviderTests(unittest.TestCase):
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
             self.assertTrue(self.provider.is_available())
             voices = self.provider.list_voices()
-        self.assertEqual(voices[0], {"id": "af_heart", "display": "Madison", "language": "American English", "gender": "Female"})
+        self.assertEqual(voices, [
+            {"id": "st_m1", "display": "Liam", "language": "American English", "gender": "Male"},
+            {"id": "st_f1", "display": "Ava", "language": "French", "gender": "Female"},
+        ])
         calls = self._calls()
         self.assertEqual(["doctor" in call["argv"] for call in calls], [True, False])
         voice_argv = calls[1]["argv"]
@@ -707,26 +712,40 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("--all", voice_argv)
         self.assertNotIn("TTSBUDDY_API_KEY", calls[1]["env"])
 
-    def test_supertonic_language_setting_is_used_but_kokoro_uses_native_language(self):
+    def test_supported_language_setting_is_used_for_current_voice_choices(self):
         self.ctx.settings["language"] = "fr"
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
-            self._synthesize(path=self.root / "supertonic.ogg", voice="st_f1")
-            self._synthesize(path=self.root / "kokoro.wav", voice="af_heart")
+            self._synthesize(path=self.root / "female-style.mp3", voice="st_f1")
+            self._synthesize(path=self.root / "male-style.mp3", voice="st_m1")
         calls = self._calls()
-        supertonic_args, kokoro_args = (call["argv"] for call in calls)
-        self.assertEqual(supertonic_args[supertonic_args.index("--language") + 1], "fr")
-        self.assertNotIn("--language", kokoro_args)
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            argv = call["argv"]
+            self.assertEqual(argv[argv.index("--language") + 1], "fr")
 
-    def test_invalid_language_setting_is_ignored_for_kokoro_only(self):
+    def test_retired_explicit_voice_is_rejected_before_cli_even_with_old_cli_installed(self):
+        with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+            with self.assertRaises(TTSBuddyError) as caught:
+                self._synthesize(path=self.root / "retired-voice.mp3", voice="af_heart")
+        self.assertEqual(caught.exception.code, "VOICE_UNAVAILABLE")
+        self.assertEqual(self._calls(), [])
+
+    def test_syntactically_valid_but_unsupported_language_is_rejected_before_cli(self):
+        self.ctx.settings["language"] = "zh-Hant"
+        with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+            with self.assertRaises(TTSBuddyError) as caught:
+                self._synthesize(path=self.root / "unsupported-language.mp3", voice="st_m1")
+        self.assertEqual(caught.exception.code, "LANGUAGE_UNAVAILABLE")
+        self.assertIn("supported language", str(caught.exception).lower())
+        self.assertEqual(self._calls(), [])
+
+    def test_invalid_language_setting_is_rejected_before_cli_for_current_voice(self):
         self.ctx.settings["language"] = "not a language code"
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
-            self._synthesize(path=self.root / "kokoro.mp3", voice="af_heart")
             with self.assertRaises(TTSBuddyError) as caught:
-                self._synthesize(path=self.root / "supertonic.mp3", voice="st_f1")
+                self._synthesize(path=self.root / "invalid-language.mp3", voice="st_m1")
         self.assertEqual(caught.exception.code, "INVALID_LANGUAGE")
-        calls = self._calls()
-        self.assertEqual(len(calls), 1)
-        self.assertNotIn("--language", calls[0]["argv"])
+        self.assertEqual(self._calls(), [])
 
     def test_auth_and_quota_errors_are_sanitized(self):
         for mode, expected_code in (("auth", "AUTH_REQUIRED"), ("quota", "USAGE_LIMIT_EXCEEDED")):

@@ -20,7 +20,7 @@ Demo mode accepts only these sample files plus the public CLI docs URL. It retur
 
 `demo/cli-demo.sh` runs in constrained demo mode by default. It ignores inherited `TTSBUDDY_API_KEY` and `TTSBUDDY_API_URL`, uses the demo endpoint/key, and prints only a redacted key.
 
-The pregenerated demo audio uses `af_heart` (Madison, American English) at `1.0x` speed.
+The pregenerated demo audio uses `st_m1` in English (`en`) at `1.0x` speed.
 
 ## Run
 
@@ -31,10 +31,10 @@ The pregenerated demo audio uses `af_heart` (Madison, American English) at `1.0x
 ## Manual Commands
 
 ```bash
-ttsbuddy speak -f demo/oncall-summary.md --voice af_heart --speed 1 --key "$DEMO_API_KEY" -o out/oncall-summary.mp3
-ttsbuddy speak -f demo/release-notes.md --voice af_heart --speed 1 --key "$DEMO_API_KEY" --json
-ttsbuddy web https://www.ttsbuddy.com/docs/developers/cli --voice af_heart --speed 1 --key "$DEMO_API_KEY" --no-download
-ttsbuddy speak -f demo/oncall-summary.md --voice af_heart --speed 1 --key "$DEMO_API_KEY" -o - > out/oncall-summary-stdout.mp3
+ttsbuddy speak -f demo/oncall-summary.md --voice st_m1 --language en --speed 1.0 --key "$DEMO_API_KEY" -o out/oncall-summary.mp3
+ttsbuddy speak -f demo/release-notes.md --voice st_m1 --language en --speed 1.0 --key "$DEMO_API_KEY" --json
+ttsbuddy web https://www.ttsbuddy.com/docs/developers/cli --voice st_m1 --language en --speed 1.0 --key "$DEMO_API_KEY" --no-download
+ttsbuddy speak -f demo/oncall-summary.md --voice st_m1 --language en --speed 1.0 --key "$DEMO_API_KEY" -o - > out/oncall-summary-stdout.mp3
 ```
 
 ## Real API Mode

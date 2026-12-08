@@ -61,20 +61,20 @@ fi
 echo
 
 echo "1. Incident handoff Markdown -> MP3"
-run_demo_cli speak -f demo/oncall-summary.md --voice af_heart --speed 1 -o out/oncall-summary.mp3
+run_demo_cli speak -f demo/oncall-summary.md --voice st_m1 --language en --speed 1.0 -o out/oncall-summary.mp3
 ls -lh out/oncall-summary.mp3
 echo
 
 echo "2. Release notes Markdown -> JSON response"
-run_demo_cli speak -f demo/release-notes.md --voice af_heart --speed 1 --json
+run_demo_cli speak -f demo/release-notes.md --voice st_m1 --language en --speed 1.0 --json
 echo
 
 echo "3. Public docs webpage -> audio URL"
-run_demo_cli web https://www.ttsbuddy.com/docs/developers/cli --voice af_heart --speed 1 --no-download
+run_demo_cli web https://www.ttsbuddy.com/docs/developers/cli --voice st_m1 --language en --speed 1.0 --no-download
 echo
 
 echo "4. Raw MP3 stdout -> file"
-run_demo_cli speak -f demo/oncall-summary.md --voice af_heart --speed 1 -o - > out/oncall-summary-stdout.mp3
+run_demo_cli speak -f demo/oncall-summary.md --voice st_m1 --language en --speed 1.0 -o - > out/oncall-summary-stdout.mp3
 ls -lh out/oncall-summary-stdout.mp3
 echo
 

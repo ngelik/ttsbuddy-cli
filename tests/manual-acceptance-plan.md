@@ -25,7 +25,7 @@ Seed the test config explicitly:
 
 ```bash
 tb config set key 'ttsb_<real_test_key>'
-tb config set voice af_heart
+tb config set voice st_m1
 tb config set speed 1.25
 tb config set timeout 30s
 tb config set output_dir "$TB_OUT"
@@ -141,10 +141,10 @@ stat -c '%a %n' "$TB_HOME/.ttsbuddy" "$TB_HOME/.ttsbuddy/config.json"   # Linux:
 | B.1 | `tb config` | Resolved values shown; key redacted; speed shows `1.25`, not `1.2` | 0 |
 | B.2 | `tb config --json` | Valid JSON; key redacted | 0 |
 | B.3 | `tb config get key` | Redacted | 0 |
-| B.4 | `tb config get voice` | `af_heart` | 0 |
+| B.4 | `tb config get voice` | `st_m1` | 0 |
 | B.5 | `tb config get speed` | `1.25` | 0 |
 | B.6 | `tb config get timeout` | `30s` | 0 |
-| B.7 | `tb config set voice bf_emma` then `tb config get voice` | `bf_emma`; reset to `af_heart` | 0 |
+| B.7 | `tb config set voice st_m2` then `tb config get voice` | `st_m2`; reset to `st_m1` | 0 |
 | B.8 | `tb config set speed 0.9` then reset to `1.25` | Set and verified | 0 |
 | B.9 | `tb config set speed 3.0` | Error: out of range | 2 |
 | B.10 | `tb config set speed 1.0junk` | Error: invalid value | 2 |
@@ -152,15 +152,15 @@ stat -c '%a %n' "$TB_HOME/.ttsbuddy" "$TB_HOME/.ttsbuddy/config.json"   # Linux:
 | B.12 | `tb config set bogus value` | Error: unknown key | 2 |
 | B.13 | `tb config set key badformat` | Error: must start with `ttsb_` | 2 |
 | B.14 | `tb config get nonexistent` | Error: unknown key | 2 |
-| B.15 | `TTSBUDDY_VOICE=bf_emma tb config get voice` | `bf_emma` (env overrides config) | 0 |
+| B.15 | `TTSBUDDY_VOICE=st_m2 tb config get voice` | `st_m2` (env overrides config) | 0 |
 | B.16 | Fresh-home smoke: with a new empty HOME, `ttsbuddy version`, `ttsbuddy --help`, `ttsbuddy voices`, and `ttsbuddy completion zsh` should still work without config | All exit 0 | 0 |
 
 ### C. Voices
 
 | # | Command | Expected | Exit |
 |---|---------|----------|------|
-| C.1 | `tb voices` | Curated table includes `af_heart` plus Supertonic Fast language modes with native names, for example English `st_f1` as `Ava` and French `st_m1` as `Louis`; no raw `F1`/`M1` labels | 0 |
-| C.2 | `tb voices --json` | Valid JSON array includes Supertonic Fast language modes with native names and stable `st_*` IDs | 0 |
+| C.1 | `tb voices` | Curated table includes `st_m1` with 310 retained pairs and localized names, for example English `st_f1` as `Ava` and French `st_m1` as `Louis`; no raw `F1`/`M1` labels | 0 |
+| C.2 | `tb voices --json` | Valid JSON array includes Supertonic language modes with native names and stable `st_*` IDs | 0 |
 | C.3 | `tb voices --all` | Live catalog or curated fallback. If live fetch succeeds, valid table with native Supertonic names even when the backend returns `F1`/`M1` aliases. Do not assert a fixed live count. | 0 |
 | C.4 | `tb voices --all --json` | Valid JSON; live catalog or an explicit stale-catalog fallback warning on stderr | 0 |
 | C.5 | `tb voices --language fr --json`, `tb voices --engine supertonic --recommended --json` | JSON arrays remain stable; filters are additive and recommended returns one deterministic match | 0 |
@@ -188,7 +188,7 @@ Every command below is a POST and must be separated by ~65 seconds. Reuse output
 | P.6 | `tb speak -f "$TB_OUT/test.md" -o "$TB_OUT/t6.mp3"` | Markdown input path works | 0 |
 | P.7 | `tb speak -f "$TB_OUT/test.md" --raw -o "$TB_OUT/t7.mp3"` | Raw markdown path works | 0 |
 | P.8 | `tb speak "Stdout smoke" -o - > "$TB_OUT/t8.mp3"` | Stdout contains playable MP3 bytes; file non-empty | 0 |
-| P.9 | `tb speak "Voice speed idem" -v bf_emma -s 0.7 --idempotency-key manual-test-001 -o "$TB_OUT/t9.mp3"` | Custom voice, speed, and explicit idempotency key | 0 |
+| P.9 | `tb speak "Voice speed idem" -v st_m2 -l en -s 0.7 --idempotency-key manual-test-001 -o "$TB_OUT/t9.mp3"` | Custom voice, speed, and explicit idempotency key | 0 |
 | P.10 | `tb speak "Auto-name smoke" --output-dir "$TB_OUT"` | Auto-named file created matching `ttsbuddy-YYYYMMDD-HHMMSS-<voice>.mp3` | 0 |
 
 For an interrupted submission fixture, capture the JSON `error.idempotency_key`
