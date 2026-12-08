@@ -157,6 +157,10 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 	} else {
 		language = ""
 	}
+	identityLanguage := language
+	if language == "en-us" {
+		language = api.CanonicalRetainedLanguageCode(voice, language)
+	}
 
 	// 5. Generate idempotency key
 	// Stdin gets a random UUID (content may differ between pipe invocations).
@@ -166,7 +170,7 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 		if fromStdin {
 			idemKey = api.GenerateFromStdin()
 		} else {
-			idemKey = api.GenerateFromContent(text, voice, speed, language)
+			idemKey = api.GenerateFromContent(text, voice, speed, identityLanguage)
 		}
 	}
 	// Idempotency keys do not prove that a request was previously accepted.

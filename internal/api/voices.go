@@ -173,6 +173,18 @@ func IsRetainedVoiceLanguagePair(voiceID, languageCode string) bool {
 	return CanonicalVoiceID(voiceID) != "" && IsRetainedLanguageCode(languageCode)
 }
 
+// CanonicalRetainedLanguageCode preserves the CLI's historical en-US alias
+// for the retained Supertonic English selection. Other regional or retired
+// language codes remain unsupported.
+func CanonicalRetainedLanguageCode(voiceID, languageCode string) string {
+	voiceID = CanonicalVoiceID(voiceID)
+	languageCode = strings.ToLower(strings.TrimSpace(languageCode))
+	if languageCode == "en-us" && voiceID != "" && IsRetainedVoiceLanguagePair(voiceID, "en") {
+		return "en"
+	}
+	return languageCode
+}
+
 // CanonicalVoiceID normalizes supported current voice IDs and aliases. It
 // returns an empty string for retired or unknown IDs.
 func CanonicalVoiceID(voiceID string) string {

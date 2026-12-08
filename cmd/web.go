@@ -77,6 +77,7 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 
 	reqVoice := ""
 	reqLanguage := ""
+	identityLanguage := ""
 	reqSpeed := 0.0
 
 	if voiceExplicit {
@@ -94,6 +95,13 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 		reqLanguage = strings.ToLower(strings.TrimSpace(speakLanguage))
 		if reqLanguage == "" || !config.IsValidLanguageCode(reqLanguage) {
 			return &exitError{code: 2, msg: fmt.Sprintf("invalid language code: %s", speakLanguage)}
+		}
+		identityLanguage = reqLanguage
+		if reqLanguage == "en-us" {
+			reqLanguage = api.CanonicalRetainedLanguageCode(reqVoice, reqLanguage)
+			if reqLanguage == "en-us" {
+				return &exitError{code: 2, msg: "selected language is no longer available; choose a supported language from `ttsbuddy voices`"}
+			}
 		}
 		if !api.IsRetainedLanguageCode(reqLanguage) {
 			return &exitError{code: 2, msg: "selected language is no longer available; choose a supported language from `ttsbuddy voices`"}
@@ -147,7 +155,7 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 	idemKey := speakIdempotencyKey
 	if idemKey == "" {
 		if voiceExplicit && languageExplicit && speedExplicit {
-			idemKey = api.GenerateFromContent(article.URL+"\n"+article.Text, reqVoice, reqSpeed, reqLanguage)
+			idemKey = api.GenerateFromContent(article.URL+"\n"+article.Text, reqVoice, reqSpeed, identityLanguage)
 		} else {
 			idemKey = api.GenerateFromStdin()
 		}

@@ -202,6 +202,14 @@ func TestRetainedSelectionValidation(t *testing.T) {
 	if got := CanonicalVoiceID(" M1+A "); got != "st_m1" {
 		t.Fatalf("canonical alias = %q, want st_m1", got)
 	}
+	if got := CanonicalRetainedLanguageCode("st_m1", " EN-US "); got != "en" {
+		t.Fatalf("en-US alias = %q, want en", got)
+	}
+	for _, tc := range []struct{ voice, language string }{{"st_m1", "en-GB"}, {"bf_emma", "en-US"}, {"st_m1", "zh"}} {
+		if got := CanonicalRetainedLanguageCode(tc.voice, tc.language); got == "en" {
+			t.Fatalf("unexpected alias normalization for %s/%s", tc.voice, tc.language)
+		}
+	}
 }
 
 func TestParseVoiceResponseEmptyArray(t *testing.T) {

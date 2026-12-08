@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -945,6 +946,67 @@ func TestSpeakSupertonicLanguageFlag(t *testing.T) {
 	}
 	if received["speed"] != 1.2 {
 		t.Fatalf("speed: got %v", received["speed"])
+	}
+}
+
+func TestSpeakCanonicalizesAmericanEnglishAliasForRetainedVoice(t *testing.T) {
+	var received map[string]interface{}
+	var receivedKeys []string
+	var receivedMu sync.Mutex
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var body map[string]interface{}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			receivedMu.Lock()
+			receivedKeys = append(receivedKeys, r.Header.Get("Idempotency-Key"))
+			received = body
+			receivedMu.Unlock()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "en-us-job", "audio_url": sameOriginAudioURL(r)})
+	}))
+	r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "st_m1", "--language", "en-US", "--idempotency-key", "owner-retry-key", "--no-download")
+	assertExitCode(t, r, 0)
+	receivedMu.Lock()
+	if received["voice"] != "st_m1" || received["language"] != "en" {
+		t.Fatalf("request was not canonicalized: %#v", received)
+	}
+	if len(receivedKeys) != 1 || receivedKeys[0] != "owner-retry-key" {
+		t.Fatalf("supplied idempotency key changed: %q", receivedKeys)
+	}
+	receivedMu.Unlock()
+	for range 2 {
+		r = runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "st_m1", "--language", "en-US", "--no-download")
+		assertExitCode(t, r, 0)
+	}
+	receivedMu.Lock()
+	defer receivedMu.Unlock()
+	if len(receivedKeys) != 3 || receivedKeys[1] == "" || receivedKeys[1] != receivedKeys[2] {
+		t.Fatalf("auto-generated idempotency key was not stable: %q", receivedKeys)
+	}
+	legacyKey := api.GenerateFromContent("hello", "st_m1", 1.2, "en-us")
+	if receivedKeys[1] != legacyKey {
+		t.Fatalf("auto-generated key changed from the v0.16 en-us identity: got %q, want %q", receivedKeys[1], legacyKey)
+	}
+}
+
+func TestSpeakStillRejectsUnsupportedEnglishAndLanguageAliasesBeforePOST(t *testing.T) {
+	var posts atomic.Int32
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	for _, tc := range []struct{ voice, language string }{{"st_m1", "en-GB"}, {"bf_emma", "b"}, {"st_m1", "zh"}} {
+		t.Run(tc.voice+"-"+tc.language, func(t *testing.T) {
+			r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", tc.voice, "--language", tc.language, "--no-download")
+			assertExitCode(t, r, 2)
+		})
+	}
+	if posts.Load() != 0 {
+		t.Fatalf("unsupported language reached API: %d POSTs", posts.Load())
 	}
 }
 

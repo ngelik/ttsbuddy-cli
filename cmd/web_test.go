@@ -9,8 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ngelik/ttsbuddy-cli/internal/api"
 )
 
 func TestWebCommandSendsWebpagePayloadWithoutImplicitPreferences(t *testing.T) {
@@ -156,6 +159,32 @@ func TestWebRejectsUnsupportedLanguageOnlyBeforeFetchOrSubmission(t *testing.T) 
 	}
 }
 
+func TestWebRejectsRetiredLanguageVariantsBeforeFetchOrSubmission(t *testing.T) {
+	var fetchCalls, posts atomic.Int32
+	originalFetch := fetchArticleForWeb
+	fetchArticleForWeb = func(context.Context, string, string) (*webpage.Article, error) {
+		fetchCalls.Add(1)
+		return &webpage.Article{URL: "https://example.com/article", Text: "A test article."}, nil
+	}
+	t.Cleanup(func() { fetchArticleForWeb = originalFetch })
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	for _, language := range []string{"en-GB", "b", "zh"} {
+		t.Run(language, func(t *testing.T) {
+			args := []string{"web", "https://example.com/article", "--voice", "st_m1", "--language", language, "--idempotency-key", "stable-owner-key"}
+			r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), args...)
+			assertExitCode(t, r, 2)
+		})
+	}
+	if fetchCalls.Load() != 0 || posts.Load() != 0 {
+		t.Fatalf("unsupported language performed work: fetches=%d posts=%d", fetchCalls.Load(), posts.Load())
+	}
+}
+
 func TestWebAllowsRetainedLanguageWithoutExplicitVoice(t *testing.T) {
 	home := t.TempDir()
 	var received map[string]interface{}
@@ -193,6 +222,49 @@ func TestWebCanonicalizesCombinedVoiceAliasBeforeSubmission(t *testing.T) {
 	assertExitCode(t, r, 0)
 	if received["voice"] != "st_m1" || received["language"] != "fr" {
 		t.Fatalf("request alias was not canonicalized: %#v", received)
+	}
+}
+
+func TestWebCanonicalizesAmericanEnglishForRetainedVoiceAndPreservesRetryKey(t *testing.T) {
+	var received map[string]interface{}
+	var receivedKeys []string
+	var receivedMu sync.Mutex
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var body map[string]interface{}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			receivedMu.Lock()
+			receivedKeys = append(receivedKeys, r.Header.Get("Idempotency-Key"))
+			received = body
+			receivedMu.Unlock()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "web-en-us", "audio_url": "https://example.amazonaws.com/audio.mp3"})
+	}))
+	env := append(envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
+	r := runCLI(t, env, "web", "https://example.com/article", "--voice", "st_m1", "--language", "en-US", "--speed", "1.2", "--idempotency-key", "owner-web-retry-key", "--no-download")
+	assertExitCode(t, r, 0)
+	receivedMu.Lock()
+	if received["voice"] != "st_m1" || received["language"] != "en" {
+		t.Fatalf("request was not canonicalized: %#v", received)
+	}
+	if len(receivedKeys) != 1 || receivedKeys[0] != "owner-web-retry-key" {
+		t.Fatalf("supplied idempotency key changed: %q", receivedKeys)
+	}
+	receivedMu.Unlock()
+	for range 2 {
+		r = runCLI(t, env, "web", "https://example.com/article", "--voice", "st_m1", "--language", "en-US", "--speed", "1.2", "--no-download")
+		assertExitCode(t, r, 0)
+	}
+	receivedMu.Lock()
+	defer receivedMu.Unlock()
+	if len(receivedKeys) != 3 || receivedKeys[1] != receivedKeys[2] {
+		t.Fatalf("auto-generated web retry key was not stable: %q", receivedKeys)
+	}
+	legacyKey := api.GenerateFromContent("https://example.com/article\nReadable article text for the web command test.", "st_m1", 1.2, "en-us")
+	if receivedKeys[1] != legacyKey {
+		t.Fatalf("web retry key changed from the v0.16 en-us identity: got %q, want %q", receivedKeys[1], legacyKey)
 	}
 }
 
