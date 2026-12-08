@@ -32,6 +32,12 @@ _SAFE_CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 _SAFE_JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _SAFE_IDEMPOTENCY_KEY = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _LANGUAGE_CODE = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z]{2,8})?$")
+_RETAINED_VOICES = frozenset({"st_m1", "st_m2", "st_m3", "st_m4", "st_m5", "st_f1", "st_f2", "st_f3", "st_f4", "st_f5"})
+_RETAINED_LANGUAGES = frozenset({
+    "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi",
+    "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "nl", "pl", "pt",
+    "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
+})
 
 
 class TTSBuddyError(RuntimeError):
@@ -158,8 +164,9 @@ class TTSBuddyProvider(TTSProvider):
                 if not isinstance(voice, dict):
                     continue
                 voice_id = voice.get("id")
-                if not isinstance(voice_id, str) or not voice_id.strip():
+                if not isinstance(voice_id, str) or voice_id.strip().lower() not in _RETAINED_VOICES:
                     continue
+                voice_id = voice_id.strip().lower()
                 entry: dict[str, Any] = {
                     "id": voice_id,
                     "display": voice.get("name") if isinstance(voice.get("name"), str) and voice["name"] else voice_id,
@@ -216,10 +223,11 @@ class TTSBuddyProvider(TTSProvider):
                     code="INVALID_TIMEOUT",
                 )
             selected_voice = voice.strip() if isinstance(voice, str) and voice.strip() else self.default_voice()
-            if not selected_voice:
-                raise TTSBuddyError("No TTS Buddy voice is available.", code="VOICE_UNAVAILABLE")
+            selected_voice = selected_voice.strip().lower()
+            if selected_voice not in _RETAINED_VOICES:
+                raise TTSBuddyError("That voice is no longer available. Choose a current TTS Buddy voice.", code="VOICE_UNAVAILABLE")
             selected_speed = self._validated_speed(speed)
-            language = self._selected_language(extra) if selected_voice.lower().startswith("st_") else ""
+            language = self._selected_language(extra)
 
             with tempfile.TemporaryDirectory(prefix=".ttsbuddy-hermes-", dir=str(final_path.parent)) as staging_dir:
                 staged_audio = os.path.abspath(os.path.join(staging_dir, "audio.mp3"))
@@ -473,8 +481,13 @@ class TTSBuddyProvider(TTSProvider):
         normalized = value.strip().lower()
         if not _LANGUAGE_CODE.fullmatch(normalized):
             raise TTSBuddyError(
-                "language must be a valid language code such as en, fr, or zh-Hant.",
+                "language must be a valid language code such as en or fr.",
                 code="INVALID_LANGUAGE",
+            )
+        if normalized not in _RETAINED_LANGUAGES:
+            raise TTSBuddyError(
+                "That language is not currently supported. Choose a supported language such as en or fr.",
+                code="LANGUAGE_UNAVAILABLE",
             )
         return normalized
 

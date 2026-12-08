@@ -11,8 +11,9 @@ import (
 func TestVoicesCurated(t *testing.T) {
 	r := runCLI(t, nil, "voices")
 	assertExitCode(t, r, 0)
-	assertContains(t, r.Stdout, "af_heart", "stdout")
-	assertContains(t, r.Stdout, "bf_emma", "stdout")
+	assertContains(t, r.Stdout, "st_m1", "stdout")
+	assertNotContains(t, r.Stdout, "af_heart", "stdout")
+	assertNotContains(t, r.Stdout, "bf_emma", "stdout")
 }
 
 func TestVoicesCuratedShowsSupertonicNativeNames(t *testing.T) {
@@ -31,13 +32,15 @@ func TestVoicesJSON(t *testing.T) {
 	r := runCLI(t, nil, "voices", "--json")
 	assertExitCode(t, r, 0)
 	assertValidJSON(t, r.Stdout)
-	assertContains(t, r.Stdout, "af_heart", "stdout")
+	assertContains(t, r.Stdout, "st_m1", "stdout")
+	assertNotContains(t, r.Stdout, "af_heart", "stdout")
 }
 
 func TestVoicesOfflineNoBrokenConfig(t *testing.T) {
 	r := runCLI(t, []string{"HOME=/nonexistent"}, "voices")
 	assertExitCode(t, r, 0)
-	assertContains(t, r.Stdout, "af_heart", "stdout")
+	assertContains(t, r.Stdout, "st_m1", "stdout")
+	assertNotContains(t, r.Stdout, "af_heart", "stdout")
 }
 
 func TestVoicesAllFallback(t *testing.T) {
@@ -51,7 +54,8 @@ func TestVoicesAllFallback(t *testing.T) {
 	), "voices", "--all")
 	assertExitCode(t, r, 0)
 	// Should fall back to curated list
-	assertContains(t, r.Stdout, "af_heart", "stdout")
+	assertContains(t, r.Stdout, "st_m1", "stdout")
+	assertNotContains(t, r.Stdout, "af_heart", "stdout")
 }
 
 func TestVoicesAllJSONFallbackWarning(t *testing.T) {
@@ -121,19 +125,22 @@ func TestVoicesAllBrokenHome(t *testing.T) {
 		"TTSBUDDY_TTS_API_BASE_URL=http://127.0.0.1:1",
 	), "voices", "--all")
 	assertExitCode(t, r, 0)
-	assertContains(t, r.Stdout, "af_heart", "stdout")
+	assertContains(t, r.Stdout, "st_m1", "stdout")
+	assertNotContains(t, r.Stdout, "af_heart", "stdout")
 }
 
 func TestVoicesAllEnvOverride(t *testing.T) {
 	// Should use TTSBUDDY_TTS_API_BASE_URL when set
 	srv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[{"id":"custom_voice","name":"Custom","gender":"Other","language":"Test"}]`))
+		_, _ = w.Write([]byte(`[{"id":"af_heart","name":"Heart","language_code":"a"},{"id":"st_m1","name":"M1","gender":"Male","language_code":"en","engine":"supertonic"},{"id":"st_m2","name":"M2","gender":"Male","language_code":"zh","engine":"supertonic"}]`))
 	}))
 	r := runCLI(t, []string{
 		"TTSBUDDY_TTS_API_BASE_URL=" + srv,
 	}, "voices", "--all")
 	assertExitCode(t, r, 0)
-	assertContains(t, r.Stdout, "custom_voice", "stdout should show live voice")
+	assertContains(t, r.Stdout, "st_m1", "stdout should show retained live voice")
+	assertNotContains(t, r.Stdout, "af_heart", "stdout should not show a retired voice")
+	assertNotContains(t, r.Stdout, "st_m2", "stdout should not show a contradictory language row")
 }
 
 func TestVoicesAllCanonicalizesSupertonicAliases(t *testing.T) {

@@ -191,6 +191,10 @@ func (c *Client) DownloadAudio(ctx context.Context, audioURL, destPath string) e
 
 // DownloadAudioWithSize downloads an audio file atomically and returns bytes written.
 func (c *Client) DownloadAudioWithSize(ctx context.Context, audioURL, destPath string) (int64, error) {
+	return c.downloadAudioWithLimit(ctx, audioURL, destPath, maxAudioSize)
+}
+
+func (c *Client) downloadAudioWithLimit(ctx context.Context, audioURL, destPath string, maxBytes int64) (int64, error) {
 	apiHost := apiHostFromURL(c.apiURL)
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -209,7 +213,7 @@ func (c *Client) DownloadAudioWithSize(ctx context.Context, audioURL, destPath s
 	}
 	tmp := f.Name()
 
-	written, copyErr := CopyBounded(f, resp.Body, maxAudioSize)
+	written, copyErr := CopyBounded(f, resp.Body, maxBytes)
 	closeErr := f.Close()
 
 	if copyErr != nil {

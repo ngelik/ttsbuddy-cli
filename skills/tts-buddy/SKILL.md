@@ -554,8 +554,8 @@ their flags are explicit; otherwise the backend uses account preferences.
 Local voice/language/speed configuration and environment variables do not
 override those omitted `web` options.
 
-These `--language` examples are Supertonic recipes. For Kokoro/non-`st_*`
-voices, omit `--language`; the chosen voice determines its language.
+These `--language` examples use the current Supertonic catalog. Pass a
+supported language code with each current `st_*` voice.
 
 ## 5. Prepare narration input
 
@@ -625,12 +625,12 @@ Create the output parent directory first.
   --json
 ```
 
-For Kokoro/non-`st_*` voices, omit `--language`; the chosen voice determines
-its language:
+For current catalog voices, pass `--language` explicitly to select the
+spoken language:
 
 ```sh
 "$TTSBUDDY_BIN" speak --file "$INPUT_FILE" \
-  --voice af_heart --speed 1.2 \
+  --voice st_m1 --language en --speed 1.2 \
   --idempotency-key "$REQUEST_KEY" --output "$OUTPUT_FILE" --json
 ```
 
@@ -647,12 +647,12 @@ For a public webpage:
   --json
 ```
 
-For Kokoro/non-`st_*` voices, omit `--language`; the chosen voice determines
-its language:
+For current catalog voices, pass `--language` explicitly to select the
+spoken language:
 
 ```sh
 "$TTSBUDDY_BIN" web "$PUBLIC_URL" \
-  --voice af_heart --speed 1.2 \
+  --voice st_m1 --language en --speed 1.2 \
   --idempotency-key "$REQUEST_KEY" --output "$OUTPUT_FILE" --json
 ```
 

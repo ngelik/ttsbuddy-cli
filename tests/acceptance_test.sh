@@ -319,11 +319,11 @@ run_test_stdout "B.5 config get speed" 0 "1.25" tb config get speed
 run_test_stdout "B.6 config get timeout" 0 "30s" tb config get timeout
 
 # B.7: set voice, verify, reset
-tb config set voice bf_emma >/dev/null 2>&1
+tb config set voice st_m2 >/dev/null 2>&1
 set +e
 val=$(tb config get voice 2>/dev/null)
 set -e
-if [ "$val" = "bf_emma" ]; then pass "B.7 set/get voice"; else fail "B.7 set/get voice" "got '$val'"; fi
+if [ "$val" = "st_m2" ]; then pass "B.7 set/get voice"; else fail "B.7 set/get voice" "got '$val'"; fi
 tb config set voice st_m1 >/dev/null 2>&1
 
 # B.8: set speed, verify, reset
@@ -343,9 +343,9 @@ run_test "B.14 get nonexistent" 2 tb config get nonexistent
 
 # B.15: env override
 set +e
-val=$(TTSBUDDY_VOICE=bf_emma tb config get voice 2>/dev/null)
+val=$(TTSBUDDY_VOICE=st_m2 tb config get voice 2>/dev/null)
 set -e
-if [ "$val" = "bf_emma" ]; then pass "B.15 env override"; else fail "B.15 env override" "got '$val'"; fi
+if [ "$val" = "st_m2" ]; then pass "B.15 env override"; else fail "B.15 env override" "got '$val'"; fi
 
 # B.16: fresh isolated config smoke
 FRESH_CONFIG_DIR="$(mktemp -d /tmp/ttsbuddy-fresh-config.XXXXXX)"
@@ -372,14 +372,14 @@ voices_exit=$?
 set -e
 if [ "$voices_exit" -eq 0 ]; then
     count=$(tail -n +3 "$TB_OUT/_stdout" | wc -l | tr -d ' ')
-    if [ "$count" -ge 300 ] \
+    if [ "$count" -eq 310 ] \
         && grep -q "st_f1" "$TB_OUT/_stdout" \
         && grep -q "Ava" "$TB_OUT/_stdout" \
         && grep -q "Louis" "$TB_OUT/_stdout" \
         && ! grep -Eq '(^|[[:space:]])(F1|M1)([[:space:]]|$)' "$TB_OUT/_stdout"; then
-        pass "C.1 voices (native Fast names)"
+        pass "C.1 voices (retained native names)"
     else
-        fail "C.1 voices" "expected 300+ rows with native Fast names and no raw F1/M1 labels, got $count"
+        fail "C.1 voices" "expected exactly 310 rows with retained native names and no raw F1/M1 labels, got $count"
     fi
 else
     fail "C.1 voices" "exit $voices_exit"
@@ -389,14 +389,14 @@ set +e
 tb voices --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
 set -e
 if jq -e '
-    length >= 300
+    length == 310
     and any(.[]; .id == "st_f1" and .name == "Ava" and .language_code == "en")
     and any(.[]; .id == "st_m1" and .name == "Louis" and .language_code == "fr")
-    and all(.[]; .name != "F1" and .name != "M1")
+    and all(.[]; .name != "F1" and .name != "M1" and .engine == "supertonic" and (has("quality") | not))
 ' "$TB_OUT/_stdout" >/dev/null 2>&1; then
-    pass "C.2 voices --json (native Fast names)"
+    pass "C.2 voices --json (retained native names)"
 else
-    fail "C.2 voices --json" "invalid JSON or missing native Fast names"
+    fail "C.2 voices --json" "invalid JSON or incorrect retained catalog"
 fi
 
 # C.3/C.4: live catalog — may fail if API is down
@@ -406,14 +406,14 @@ c3_exit=$?
 set -e
 if [ "$c3_exit" -eq 0 ]; then
     count=$(tail -n +3 "$TB_OUT/_stdout" | wc -l | tr -d ' ')
-    if [ "$count" -ge 300 ] \
+    if [ "$count" -eq 310 ] \
         && grep -q "st_f1" "$TB_OUT/_stdout" \
         && grep -q "Ava" "$TB_OUT/_stdout" \
         && grep -q "Louis" "$TB_OUT/_stdout" \
         && ! grep -Eq '(^|[[:space:]])(F1|M1)([[:space:]]|$)' "$TB_OUT/_stdout"; then
-        pass "C.3 voices --all (native Fast names)"
+        pass "C.3 voices --all (retained native names)"
     else
-        fail "C.3 voices --all" "expected 300+ rows with native Fast names and no raw F1/M1 labels, got $count voices"
+        fail "C.3 voices --all" "expected exactly 310 rows with retained native names and no raw F1/M1 labels, got $count voices"
     fi
 else
     fail "C.3 voices --all" "exit non-zero"
@@ -423,10 +423,10 @@ set +e
 tb voices --all --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
 set -e
 if jq -e '
-    length >= 300
+    length == 310
     and any(.[]; .id == "st_f1" and .name == "Ava" and .language_code == "en")
     and any(.[]; .id == "st_m1" and .name == "Louis" and .language_code == "fr")
-    and all(.[]; .name != "F1" and .name != "M1")
+    and all(.[]; .name != "F1" and .name != "M1" and .engine == "supertonic" and (has("quality") | not))
 ' "$TB_OUT/_stdout" >/dev/null 2>&1; then
     if [ ! -s "$TB_OUT/_stderr" ] || grep -q "Live voice catalog unavailable, showing curated list" "$TB_OUT/_stderr"; then
         pass "C.4 voices --all --json (catalog or explicit fallback warning)"
@@ -434,7 +434,7 @@ if jq -e '
         fail "C.4 voices --all --json" "stderr_empty=false"
     fi
 else
-    fail "C.4 voices --all --json" "invalid JSON or missing native Fast names"
+    fail "C.4 voices --all --json" "invalid JSON or incorrect retained catalog"
 fi
 echo ""
 
@@ -515,7 +515,7 @@ if [ -s "$TB_OUT/t4.mp3" ]; then pass "P.4 md file exists"; else fail "P.4 md fi
 echo "    ⏳ waiting ${POST_DELAY}s..."
 sleep "$POST_DELAY"
 set +e
-tb speak "Yo" -v bf_emma -s 0.7 --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p5" -o - >"$TB_OUT/t5.mp3" 2>"$TB_OUT/_stderr"
+tb speak "Yo" -v st_m1 -s 0.7 --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p5" -o - >"$TB_OUT/t5.mp3" 2>"$TB_OUT/_stderr"
 p5_exit=$?
 set -e
 if [ "$p5_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null; then
@@ -523,14 +523,25 @@ if [ "$p5_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null;
     RATE_LIMITED_COUNT=$((RATE_LIMITED_COUNT + 1))
     sleep "$POST_DELAY"
     set +e
-    tb speak "Yo" -v bf_emma -s 0.7 --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p5-retry" -o - >"$TB_OUT/t5.mp3" 2>"$TB_OUT/_stderr"
+    tb speak "Yo" -v st_m1 -s 0.7 --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p5-retry" -o - >"$TB_OUT/t5.mp3" 2>"$TB_OUT/_stderr"
     p5_exit=$?
     set -e
 fi
 if [ "$p5_exit" -eq 0 ] && is_audio_file "$TB_OUT/t5.mp3"; then
-    pass "P.5 stdout + voice + speed"
+    pass "P.5 stdout + retained voice + speed"
 else
-    fail "P.5 stdout + voice + speed" "exit $p5_exit"
+    fail "P.5 stdout + retained voice + speed" "exit $p5_exit"
+fi
+
+# P.6: a fresh idempotency key must not admit a retired voice.
+set +e
+tb speak "Retired voice rejection check" -v af_heart --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p6-retired" -o "$TB_OUT/t6-retired.mp3" >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
+p6_exit=$?
+set -e
+if [ "$p6_exit" -ne 0 ] && grep -q "no longer available" "$TB_OUT/_stderr" && [ ! -s "$TB_OUT/t6-retired.mp3" ]; then
+    pass "P.6 retired voice rejected before submission"
+else
+    fail "P.6 retired voice rejected before submission" "exit $p6_exit or output unexpectedly created"
 fi
 echo ""
 

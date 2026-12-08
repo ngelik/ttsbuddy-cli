@@ -84,11 +84,19 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 		if reqVoice == "" {
 			return &exitError{code: 2, msg: "voice cannot be empty"}
 		}
+		canonicalVoice := api.CanonicalVoiceID(reqVoice)
+		if canonicalVoice == "" {
+			return &exitError{code: 2, msg: "selected voice is no longer available; choose a voice-language pair from `ttsbuddy voices`"}
+		}
+		reqVoice = canonicalVoice
 	}
 	if languageExplicit {
 		reqLanguage = strings.ToLower(strings.TrimSpace(speakLanguage))
 		if reqLanguage == "" || !config.IsValidLanguageCode(reqLanguage) {
 			return &exitError{code: 2, msg: fmt.Sprintf("invalid language code: %s", speakLanguage)}
+		}
+		if !api.IsRetainedLanguageCode(reqLanguage) {
+			return &exitError{code: 2, msg: "selected language is no longer available; choose a supported language from `ttsbuddy voices`"}
 		}
 	}
 	if speedExplicit {
@@ -97,8 +105,14 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 			return &exitError{code: 2, msg: fmt.Sprintf("speed must be between 0.5 and 1.5 (got %.2f)", reqSpeed)}
 		}
 	}
-	if voiceExplicit && languageExplicit && !strings.HasPrefix(reqVoice, "st_") {
-		return &exitError{code: 2, msg: "--language is only supported with Supertonic st_* voices; choose a Kokoro voice for its native language"}
+	if voiceExplicit {
+		language := reqLanguage
+		if language == "" {
+			language = config.DefaultLanguage
+		}
+		if !api.IsRetainedVoiceLanguagePair(reqVoice, language) {
+			return &exitError{code: 2, msg: "selected voice and language are no longer available; choose a voice-language pair from `ttsbuddy voices`"}
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

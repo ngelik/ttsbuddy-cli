@@ -974,12 +974,42 @@ func TestSpeakConfiguredSupertonicLanguage(t *testing.T) {
 	}
 }
 
-func TestSpeakRejectsLanguageForKokoroVoice(t *testing.T) {
+func TestSpeakRejectsRetiredVoiceBeforePOSTEvenWithFreshIdempotencyKey(t *testing.T) {
+	var posts atomic.Int32
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  []string
+	}{
+		{name: "explicit retired ID with unused key", args: []string{"speak", "hello", "-v", "af_heart", "--idempotency-key", "never-seen-retired-key"}},
+		{name: "retired saved preference", args: []string{"speak", "hello"}, env: []string{"TTSBUDDY_VOICE=bf_emma"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			env := envForTest(home, apiSrv, "ttsb_test_key")
+			env = append(env, tc.env...)
+			r := runCLI(t, env, tc.args...)
+			assertExitCode(t, r, 2)
+			assertContains(t, r.Stderr, "no longer available", "stderr")
+			if posts.Load() != 0 {
+				t.Fatalf("retired request reached API: POST count=%d", posts.Load())
+			}
+		})
+	}
+}
+
+func TestSpeakRejectsLanguageForRetiredVoice(t *testing.T) {
 	home := t.TempDir()
 	env := append(envForTest(home, "https://example.com/v1/agent-tts", "ttsb_test_key"), "TTSBUDDY_ALLOW_CUSTOM_API_URL=true")
 	r := runCLI(t, env, "speak", "-v", "ff_siwis", "--language", "fr", "bonjour")
 	assertExitCode(t, r, 2)
-	assertContains(t, r.Stderr, "Supertonic", "stderr")
+	assertContains(t, r.Stderr, "supported language code", "stderr")
 }
 
 // --- Regression tests ---

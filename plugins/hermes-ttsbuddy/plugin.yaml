@@ -1,5 +1,5 @@
 name: ttsbuddy
-version: 0.2.0
+version: 0.2.1
 description: "TTS provider and terminal account deletion delegated to the TTS Buddy CLI"
 requires_hermes: ">=0.21.7"
 provides_tools:
@@ -21,8 +21,8 @@ config_schema:
     description: "Executable name on PATH or an absolute path to the CLI binary"
   language:
     type: string
-    label: Supertonic language
-    description: "Optional language code for Supertonic voices; Kokoro voices use their native language"
+    label: Speech language
+    description: "Optional supported language code, such as en, fr, or ja"
   poll_timeout_seconds:
     type: integer
     default: 600

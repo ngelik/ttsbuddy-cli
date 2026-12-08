@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
+	"github.com/ngelik/ttsbuddy-cli/internal/webpage"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -127,6 +129,70 @@ func TestWebCommandSendsExplicitVoiceLanguageAndSpeed(t *testing.T) {
 	}
 	if received["speed"] != 1.1 {
 		t.Fatalf("speed = %v, want 1.1", received["speed"])
+	}
+}
+
+func TestWebRejectsUnsupportedLanguageOnlyBeforeFetchOrSubmission(t *testing.T) {
+	home := t.TempDir()
+	var fetchCalls atomic.Int32
+	originalFetch := fetchArticleForWeb
+	fetchArticleForWeb = func(context.Context, string, string) (*webpage.Article, error) {
+		fetchCalls.Add(1)
+		return &webpage.Article{URL: "https://example.com/article", Text: "A test article."}, nil
+	}
+	t.Cleanup(func() { fetchArticleForWeb = originalFetch })
+	var posts atomic.Int32
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	r := runCLI(t, envForTest(home, apiSrv, "ttsb_test_key"), "web", "https://example.com/article", "--language", "zh", "--idempotency-key", "language-only-zh")
+	assertExitCode(t, r, 2)
+	assertContains(t, r.Stderr, "selected language is no longer available", "stderr")
+	if fetchCalls.Load() != 0 || posts.Load() != 0 {
+		t.Fatalf("unsupported language performed work: fetches=%d posts=%d", fetchCalls.Load(), posts.Load())
+	}
+}
+
+func TestWebAllowsRetainedLanguageWithoutExplicitVoice(t *testing.T) {
+	home := t.TempDir()
+	var received map[string]interface{}
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Fatalf("method=%s, want POST", r.Method)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Fatal(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "web-fr", "audio_url": "https://example.amazonaws.com/audio.mp3"})
+	}))
+	env := append(envForTest(home, apiSrv, "ttsb_test_key"), "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
+	r := runCLI(t, env, "web", "https://example.com/article", "--language", "fr", "--no-download")
+	assertExitCode(t, r, 0)
+	if received["language"] != "fr" {
+		t.Fatalf("submitted language=%v, want fr", received["language"])
+	}
+	if _, ok := received["voice"]; ok {
+		t.Fatalf("language-only request must leave voice selection to current server preference: %#v", received)
+	}
+}
+
+func TestWebCanonicalizesCombinedVoiceAliasBeforeSubmission(t *testing.T) {
+	home := t.TempDir()
+	var received map[string]interface{}
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Fatal(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "web-alias", "audio_url": "https://example.amazonaws.com/audio.mp3"})
+	}))
+	env := append(envForTest(home, apiSrv, "ttsb_test_key"), "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
+	r := runCLI(t, env, "web", "https://example.com/article", "--voice", "M1+A", "--language", "fr", "--no-download")
+	assertExitCode(t, r, 0)
+	if received["voice"] != "st_m1" || received["language"] != "fr" {
+		t.Fatalf("request alias was not canonicalized: %#v", received)
 	}
 }
 

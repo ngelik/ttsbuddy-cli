@@ -54,7 +54,7 @@ return one deterministic voice within those filters.`,
 				}
 				voices = api.CuratedVoices()
 			} else {
-				voices = live
+				voices = api.RetainedVoices(live)
 			}
 		} else {
 			voices = api.CuratedVoices()
@@ -79,19 +79,19 @@ return one deterministic voice within those filters.`,
 
 		// Table output
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "ID\tNAME\tGENDER\tLANGUAGE\tCODE\tTYPE")
-		_, _ = fmt.Fprintln(w, "──\t────\t──────\t────────\t────\t────")
+		_, _ = fmt.Fprintln(w, "ID\tNAME\tGENDER\tLANGUAGE\tCODE\tENGINE")
+		_, _ = fmt.Fprintln(w, "──\t────\t──────\t────────\t────\t──────")
 
 		for _, v := range voices {
 			name := v.Name
 			if name == "" {
 				name = "-"
 			}
-			quality := v.Quality
-			if quality == "" {
-				quality = "-"
+			engine := v.Engine
+			if engine == "" {
+				engine = "-"
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, name, v.Gender, v.Language, v.LanguageCode, quality)
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, name, v.Gender, v.Language, v.LanguageCode, engine)
 		}
 		return w.Flush()
 	},
