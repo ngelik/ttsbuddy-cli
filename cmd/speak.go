@@ -157,6 +157,9 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 	} else {
 		language = ""
 	}
+	if language == "en-us" {
+		language = api.CanonicalRetainedLanguageCode(voice, language)
+	}
 
 	// 5. Generate idempotency key
 	// Stdin gets a random UUID (content may differ between pipe invocations).

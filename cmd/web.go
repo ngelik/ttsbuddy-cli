@@ -95,6 +95,12 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 		if reqLanguage == "" || !config.IsValidLanguageCode(reqLanguage) {
 			return &exitError{code: 2, msg: fmt.Sprintf("invalid language code: %s", speakLanguage)}
 		}
+		if reqLanguage == "en-us" {
+			reqLanguage = api.CanonicalRetainedLanguageCode(reqVoice, reqLanguage)
+			if reqLanguage == "en-us" {
+				return &exitError{code: 2, msg: "selected language is no longer available; choose a supported language from `ttsbuddy voices`"}
+			}
+		}
 		if !api.IsRetainedLanguageCode(reqLanguage) {
 			return &exitError{code: 2, msg: "selected language is no longer available; choose a supported language from `ttsbuddy voices`"}
 		}

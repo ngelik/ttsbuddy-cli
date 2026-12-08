@@ -156,6 +156,32 @@ func TestWebRejectsUnsupportedLanguageOnlyBeforeFetchOrSubmission(t *testing.T) 
 	}
 }
 
+func TestWebRejectsRetiredLanguageVariantsBeforeFetchOrSubmission(t *testing.T) {
+	var fetchCalls, posts atomic.Int32
+	originalFetch := fetchArticleForWeb
+	fetchArticleForWeb = func(context.Context, string, string) (*webpage.Article, error) {
+		fetchCalls.Add(1)
+		return &webpage.Article{URL: "https://example.com/article", Text: "A test article."}, nil
+	}
+	t.Cleanup(func() { fetchArticleForWeb = originalFetch })
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	for _, language := range []string{"en-GB", "b", "zh"} {
+		t.Run(language, func(t *testing.T) {
+			args := []string{"web", "https://example.com/article", "--voice", "st_m1", "--language", language, "--idempotency-key", "stable-owner-key"}
+			r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), args...)
+			assertExitCode(t, r, 2)
+		})
+	}
+	if fetchCalls.Load() != 0 || posts.Load() != 0 {
+		t.Fatalf("unsupported language performed work: fetches=%d posts=%d", fetchCalls.Load(), posts.Load())
+	}
+}
+
 func TestWebAllowsRetainedLanguageWithoutExplicitVoice(t *testing.T) {
 	home := t.TempDir()
 	var received map[string]interface{}
@@ -193,6 +219,29 @@ func TestWebCanonicalizesCombinedVoiceAliasBeforeSubmission(t *testing.T) {
 	assertExitCode(t, r, 0)
 	if received["voice"] != "st_m1" || received["language"] != "fr" {
 		t.Fatalf("request alias was not canonicalized: %#v", received)
+	}
+}
+
+func TestWebCanonicalizesAmericanEnglishForRetainedVoiceAndPreservesRetryKey(t *testing.T) {
+	var received map[string]interface{}
+	var receivedKey string
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			receivedKey = r.Header.Get("Idempotency-Key")
+			if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "web-en-us", "audio_url": "https://example.amazonaws.com/audio.mp3"})
+	}))
+	env := append(envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
+	r := runCLI(t, env, "web", "https://example.com/article", "--voice", "st_m1", "--language", "en-US", "--idempotency-key", "owner-web-retry-key", "--no-download")
+	assertExitCode(t, r, 0)
+	if received["voice"] != "st_m1" || received["language"] != "en" {
+		t.Fatalf("request was not canonicalized: %#v", received)
+	}
+	if receivedKey != "owner-web-retry-key" {
+		t.Fatalf("idempotency key changed: %q", receivedKey)
 	}
 }
 

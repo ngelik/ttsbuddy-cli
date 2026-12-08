@@ -948,6 +948,54 @@ func TestSpeakSupertonicLanguageFlag(t *testing.T) {
 	}
 }
 
+func TestSpeakCanonicalizesAmericanEnglishAliasForRetainedVoice(t *testing.T) {
+	var received map[string]interface{}
+	var receivedKeys []string
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			receivedKeys = append(receivedKeys, r.Header.Get("Idempotency-Key"))
+			if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "en-us-job", "audio_url": sameOriginAudioURL(r)})
+	}))
+	r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "st_m1", "--language", "en-US", "--idempotency-key", "owner-retry-key", "--no-download")
+	assertExitCode(t, r, 0)
+	if received["voice"] != "st_m1" || received["language"] != "en" {
+		t.Fatalf("request was not canonicalized: %#v", received)
+	}
+	if len(receivedKeys) != 1 || receivedKeys[0] != "owner-retry-key" {
+		t.Fatalf("supplied idempotency key changed: %q", receivedKeys)
+	}
+	for range 2 {
+		r = runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "st_m1", "--language", "en-US", "--no-download")
+		assertExitCode(t, r, 0)
+	}
+	if len(receivedKeys) != 3 || receivedKeys[1] == "" || receivedKeys[1] != receivedKeys[2] {
+		t.Fatalf("auto-generated idempotency key was not stable: %q", receivedKeys)
+	}
+}
+
+func TestSpeakStillRejectsUnsupportedEnglishAndLanguageAliasesBeforePOST(t *testing.T) {
+	var posts atomic.Int32
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	for _, tc := range []struct{ voice, language string }{{"st_m1", "en-GB"}, {"bf_emma", "b"}, {"st_m1", "zh"}} {
+		t.Run(tc.voice+"-"+tc.language, func(t *testing.T) {
+			r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", tc.voice, "--language", tc.language, "--no-download")
+			assertExitCode(t, r, 2)
+		})
+	}
+	if posts.Load() != 0 {
+		t.Fatalf("unsupported language reached API: %d POSTs", posts.Load())
+	}
+}
+
 func TestSpeakConfiguredSupertonicLanguage(t *testing.T) {
 	var received map[string]interface{}
 	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

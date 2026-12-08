@@ -227,7 +227,7 @@ class TTSBuddyProvider(TTSProvider):
             if selected_voice not in _RETAINED_VOICES:
                 raise TTSBuddyError("That voice is no longer available. Choose a current TTS Buddy voice.", code="VOICE_UNAVAILABLE")
             selected_speed = self._validated_speed(speed)
-            language = self._selected_language(extra)
+            language = self._selected_language(extra, selected_voice)
 
             with tempfile.TemporaryDirectory(prefix=".ttsbuddy-hermes-", dir=str(final_path.parent)) as staging_dir:
                 staged_audio = os.path.abspath(os.path.join(staging_dir, "audio.mp3"))
@@ -472,7 +472,7 @@ class TTSBuddyProvider(TTSProvider):
             return None
         return value
 
-    def _selected_language(self, extra: Mapping[str, Any]) -> str:
+    def _selected_language(self, extra: Mapping[str, Any], voice: str) -> str:
         value = extra.get("language")
         if not isinstance(value, str) or not value.strip():
             value = self._setting("language", "")
@@ -484,6 +484,8 @@ class TTSBuddyProvider(TTSProvider):
                 "language must be a valid language code such as en or fr.",
                 code="INVALID_LANGUAGE",
             )
+        if normalized == "en-us" and voice in _RETAINED_VOICES:
+            normalized = "en"
         if normalized not in _RETAINED_LANGUAGES:
             raise TTSBuddyError(
                 "That language is not currently supported. Choose a supported language such as en or fr.",

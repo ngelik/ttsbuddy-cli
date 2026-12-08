@@ -723,6 +723,19 @@ class ProviderTests(unittest.TestCase):
             argv = call["argv"]
             self.assertEqual(argv[argv.index("--language") + 1], "fr")
 
+    def test_american_english_alias_is_canonicalized_for_retained_voice(self):
+        with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+            self._synthesize(path=self.root / "american-english.mp3", voice="st_m1", language="en-US")
+        call = self._calls()[0]
+        self.assertEqual(call["argv"][call["argv"].index("--language") + 1], "en")
+
+    def test_british_english_alias_remains_rejected_before_cli(self):
+        with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+            with self.assertRaises(TTSBuddyError) as caught:
+                self._synthesize(path=self.root / "british-english.mp3", voice="st_m1", language="en-GB")
+        self.assertEqual(caught.exception.code, "LANGUAGE_UNAVAILABLE")
+        self.assertEqual(self._calls(), [])
+
     def test_retired_explicit_voice_is_rejected_before_cli_even_with_old_cli_installed(self):
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
             with self.assertRaises(TTSBuddyError) as caught:
