@@ -43,7 +43,7 @@ func TestSubmissionClientContextTransport(t *testing.T) {
 					if command == "web" {
 						input = "https://example.com/article"
 					}
-					args := []string{command, input, "--no-download", "--json", "--voice", "st_m1", "--language", "en", "--speed", "1"}
+					args := []string{command, input, "--no-download", "--json", "--voice", "nano:af_heart", "--language", "en", "--speed", "1"}
 					if tc.flag != "" {
 						args = append(args, "--execution-context", tc.flag)
 					}

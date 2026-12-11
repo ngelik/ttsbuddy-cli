@@ -243,10 +243,10 @@ func TestWebCanonicalizesAmericanEnglishForRetainedVoiceAndPreservesRetryKey(t *
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "web-en-us", "audio_url": "https://example.amazonaws.com/audio.mp3"})
 	}))
 	env := append(envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
-	r := runCLI(t, env, "web", "https://example.com/article", "--voice", "st_m1", "--language", "en-US", "--speed", "1.2", "--idempotency-key", "owner-web-retry-key", "--no-download")
+	r := runCLI(t, env, "web", "https://example.com/article", "--voice", "nano:af_heart", "--language", "en-US", "--speed", "1.2", "--idempotency-key", "owner-web-retry-key", "--no-download")
 	assertExitCode(t, r, 0)
 	receivedMu.Lock()
-	if received["voice"] != "st_m1" || received["language"] != "en" {
+	if received["voice"] != "nano:af_heart" || received["language"] != "en" {
 		t.Fatalf("request was not canonicalized: %#v", received)
 	}
 	if len(receivedKeys) != 1 || receivedKeys[0] != "owner-web-retry-key" {
@@ -254,7 +254,7 @@ func TestWebCanonicalizesAmericanEnglishForRetainedVoiceAndPreservesRetryKey(t *
 	}
 	receivedMu.Unlock()
 	for range 2 {
-		r = runCLI(t, env, "web", "https://example.com/article", "--voice", "st_m1", "--language", "en-US", "--speed", "1.2", "--no-download")
+		r = runCLI(t, env, "web", "https://example.com/article", "--voice", "nano:af_heart", "--language", "en-US", "--speed", "1.2", "--no-download")
 		assertExitCode(t, r, 0)
 	}
 	receivedMu.Lock()
@@ -262,9 +262,9 @@ func TestWebCanonicalizesAmericanEnglishForRetainedVoiceAndPreservesRetryKey(t *
 	if len(receivedKeys) != 3 || receivedKeys[1] != receivedKeys[2] {
 		t.Fatalf("auto-generated web retry key was not stable: %q", receivedKeys)
 	}
-	legacyKey := api.GenerateFromContent("https://example.com/article\nReadable article text for the web command test.", "st_m1", 1.2, "en-us")
-	if receivedKeys[1] != legacyKey {
-		t.Fatalf("web retry key changed from the v0.16 en-us identity: got %q, want %q", receivedKeys[1], legacyKey)
+	expectedKey := api.GenerateFromContent("https://example.com/article\nReadable article text for the web command test.", "nano:af_heart", 1.2, "en-us")
+	if receivedKeys[1] != expectedKey {
+		t.Fatalf("web retry key changed from the original en-us input: got %q, want %q", receivedKeys[1], expectedKey)
 	}
 }
 

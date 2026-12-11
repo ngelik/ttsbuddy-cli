@@ -16,7 +16,7 @@ const (
 	ConfigDirEnv         = "TTSBUDDY_CONFIG_DIR"
 	DefaultAPIURL        = "https://www.ttsbuddy.com/v1/agent-tts"
 	DefaultTTSAPIBaseURL = "https://tts.api.prod.ttsbuddy.website"
-	DefaultVoice         = "st_m1"
+	DefaultVoice         = "nano:af_heart"
 	DefaultLanguage      = "en"
 	DefaultSpeed         = 1.2
 	DefaultOutputDir     = "."

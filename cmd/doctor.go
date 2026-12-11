@@ -339,7 +339,7 @@ func doctorMode(apiURL string) string {
 	if parsed, err := url.Parse(apiURL); err == nil {
 		host := strings.ToLower(parsed.Hostname())
 		path := strings.TrimRight(parsed.Path, "/")
-		if (host == "www.ttsbuddy.com" || host == "ttsbuddy.com") && path == "/v1/cli-demo" {
+		if parsed.Scheme == "https" && parsed.Port() == "" && parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == "" && (host == "www.ttsbuddy.com" || host == "ttsbuddy.com") && path == "/v1/cli-demo" {
 			return "demo"
 		}
 	}

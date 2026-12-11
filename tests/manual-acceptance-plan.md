@@ -25,7 +25,7 @@ Seed the test config explicitly:
 
 ```bash
 tb config set key 'ttsb_<real_test_key>'
-tb config set voice st_m1
+tb config set voice nano:af_heart
 tb config set speed 1.25
 tb config set timeout 30s
 tb config set output_dir "$TB_OUT"
@@ -53,6 +53,23 @@ Recommended wrapper pattern:
 cmd='tb ...'
 sh -c "$cmd" >case.stdout 2>case.stderr; echo $? >case.exit
 ```
+
+## Local hosted Nano regression
+
+Start the local agent API, both model workers, and object storage. Set `TTSBUDDY_API_KEY` to the isolated test account credential. Build the CLI and verify that FFmpeg is available. Choose a new output directory so the run retains its downloaded audio and receipt.
+
+```bash
+make build
+python3 tests/local_nano_acceptance.py \
+  --binary bin/ttsbuddy \
+  --edge http://127.0.0.1:17842/functions/v1/agent-tts \
+  --runner http://127.0.0.1:17840 \
+  --out "$TB_OUT/nano"
+```
+
+The harness compares the offline and live inventories, renders and decodes all 28 English speakers and a French control, and checks downloaded bytes against storage and the provider's voice identity. It also exercises rejected language/voice pairs and replays an accepted request with its original idempotency key.
+
+For historical audio, seed an owner-bound copy of an existing English job in the local database and storage. Supply `--historical-id` and `--historical-sha256` from that recording. Include its original input with `--historical-text` and `--historical-text-sha256` to render a fresh Nano recording and verify that the old job still downloads byte-for-byte afterward.
 
 ## Test Matrix
 
@@ -141,10 +158,10 @@ stat -c '%a %n' "$TB_HOME/.ttsbuddy" "$TB_HOME/.ttsbuddy/config.json"   # Linux:
 | B.1 | `tb config` | Resolved values shown; key redacted; speed shows `1.25`, not `1.2` | 0 |
 | B.2 | `tb config --json` | Valid JSON; key redacted | 0 |
 | B.3 | `tb config get key` | Redacted | 0 |
-| B.4 | `tb config get voice` | `st_m1` | 0 |
+| B.4 | `tb config get voice` | `nano:af_heart` | 0 |
 | B.5 | `tb config get speed` | `1.25` | 0 |
 | B.6 | `tb config get timeout` | `30s` | 0 |
-| B.7 | `tb config set voice st_m2` then `tb config get voice` | `st_m2`; reset to `st_m1` | 0 |
+| B.7 | `tb config set voice st_m2` then `tb config get voice` | `st_m2`; reset to `nano:af_heart` | 0 |
 | B.8 | `tb config set speed 0.9` then reset to `1.25` | Set and verified | 0 |
 | B.9 | `tb config set speed 3.0` | Error: out of range | 2 |
 | B.10 | `tb config set speed 1.0junk` | Error: invalid value | 2 |
@@ -159,10 +176,10 @@ stat -c '%a %n' "$TB_HOME/.ttsbuddy" "$TB_HOME/.ttsbuddy/config.json"   # Linux:
 
 | # | Command | Expected | Exit |
 |---|---------|----------|------|
-| C.1 | `tb voices` | Curated table includes `st_m1` with 310 retained pairs and localized names, for example English `st_f1` as `Ava` and French `st_m1` as `Louis`; no raw `F1`/`M1` labels | 0 |
-| C.2 | `tb voices --json` | Valid JSON array includes Supertonic language modes with native names and stable `st_*` IDs | 0 |
-| C.3 | `tb voices --all` | Live catalog or curated fallback. If live fetch succeeds, valid table with native Supertonic names even when the backend returns `F1`/`M1` aliases. Do not assert a fixed live count. | 0 |
-| C.4 | `tb voices --all --json` | Valid JSON; live catalog or an explicit stale-catalog fallback warning on stderr | 0 |
+| C.1 | `tb voices --offline` | Bundled table includes `st_m1` with 328 voice/language pairs and localized names, for example English `nano:af_heart` as `Heart` and French `st_m1` as `Louis`; no raw `F1`/`M1` labels | 0 |
+| C.2 | `tb voices --offline --json` | Valid JSON array includes Supertonic language modes with native names and stable `st_*` IDs | 0 |
+| C.3 | `tb voices --all` | Live deployed catalog with native display names. English lists ten styles before activation, 28 speakers after activation and zero while paused. | 0 |
+| C.4 | `tb voices --all --json` | JSON from the live catalog, or a CATALOG_UNAVAILABLE error when the server is unreachable | 0 or 1 |
 | C.5 | `tb voices --language fr --json`, `tb voices --engine supertonic --recommended --json` | JSON arrays remain stable; filters are additive and recommended returns one deterministic match | 0 |
 
 ### D. Non-POST Input Validation
@@ -227,7 +244,7 @@ Use the job_id captured from test P.2:
 **Assumptions:**
 - `AUTH_ONLY=1` is local and safe: it needs neither `TTSBUDDY_API_KEY` nor network access
 - Tests run against production with a key subject to rate limiting
-- Live voice catalog size is unstable; curated list size is stable at 23
+- Live voice catalog size is unstable; bundled offline inventory contains 328 choices
 - `--json` is the authoritative machine-output mode; combined-mode behavior that contradicts README should be recorded
 
 **Release gates:**

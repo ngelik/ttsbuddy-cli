@@ -31,7 +31,7 @@ func TestConfigDirFlagOverridesEnvAndDoesNotFallBack(t *testing.T) {
 		"TTSBUDDY_CONFIG_DIR=" + envDir,
 	}
 
-	r := runCLI(t, env, "--config-dir", flagDir, "config", "set", "voice", "flag-voice")
+	r := runCLI(t, env, "--config-dir", flagDir, "config", "set", "voice", "nano:bf_emma")
 	assertExitCode(t, r, 0)
 	if _, err := os.Stat(filepath.Join(flagDir, "config.json")); err != nil {
 		t.Fatalf("flag directory was not used: %v", err)

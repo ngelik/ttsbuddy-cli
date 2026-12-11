@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"github.com/ngelik/ttsbuddy-cli/internal/config"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -254,6 +255,29 @@ func TestDoctorReportsInvalidConfigDirAsJSON(t *testing.T) {
 	for _, check := range report.Checks {
 		if check.Name == "config_directory" && check.Status != "failed" {
 			t.Fatalf("config directory check=%#v", check)
+		}
+	}
+}
+
+func TestPrerecordedEnglishDemoAdmissionIsScoped(t *testing.T) {
+	const endpoint = "https://www.ttsbuddy.com/v1/cli-demo"
+	const demoKey = "ttsb_demo_cli"
+	if got := submissionDefaultVoice(&config.ResolvedConfig{APIKey: demoKey, APIURL: endpoint, Language: "en"}); got != "st_m1" {
+		t.Fatalf("default prerecorded voice = %s", got)
+	}
+	for _, tc := range []struct {
+		endpoint, key, voice string
+		speed                float64
+		ok                   bool
+	}{
+		{endpoint, demoKey, "st_m1", 1, true}, {endpoint + "-other", demoKey, "st_m1", 1, false},
+		{"https://www.ttsbuddy.com/v1/agent-tts", demoKey, "st_m1", 1, false},
+		{"https://example.com/v1/cli-demo", demoKey, "st_m1", 1, false},
+		{endpoint, "real", "st_m1", 1, false}, {endpoint, demoKey, "nano:af_heart", 1, false},
+		{endpoint, demoKey, "st_m1", 1.2, false},
+	} {
+		if validSubmissionVoice(&config.ResolvedConfig{APIURL: tc.endpoint, APIKey: tc.key}, tc.voice, "en", tc.speed) != tc.ok {
+			t.Errorf("wrong admission for %q %q", tc.endpoint, tc.voice)
 		}
 	}
 }

@@ -39,7 +39,7 @@ ttsbuddy speak -f demo/oncall-summary.md --voice st_m1 --language en --speed 1.0
 
 ## Real API Mode
 
-To intentionally test the script with a real key, run it with `TTSBUDDY_DEMO_USE_REAL_KEY=1` and an explicit `TTSBUDDY_API_KEY`. If `TTSBUDDY_API_URL` is not set, real-key mode defaults to `https://www.ttsbuddy.com/v1/agent-tts`.
+To intentionally test the script with a real key, run it with `TTSBUDDY_DEMO_USE_REAL_KEY=1` and an explicit `TTSBUDDY_API_KEY`. Real-key mode requests a new recording with `nano:af_heart`. If `TTSBUDDY_API_URL` is not set, it defaults to `https://www.ttsbuddy.com/v1/agent-tts`.
 
 ```bash
 TTSBUDDY_DEMO_USE_REAL_KEY=1 TTSBUDDY_API_KEY=ttsb_your_... ./demo/cli-demo.sh

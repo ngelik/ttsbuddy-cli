@@ -392,6 +392,22 @@ func CopyBounded(dst io.Writer, src io.Reader, maxBytes int64) (int64, error) {
 // FetchVoices retrieves the voice catalog from the upstream TTS API.
 // This is a public endpoint — no API key required.
 func (c *Client) FetchVoices(ctx context.Context, ttsAPIBaseURL string) ([]Voice, error) {
+	raw, err := c.fetchVoiceResponse(ctx, ttsAPIBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	return parseVoiceResponse(raw)
+}
+
+func (c *Client) FetchHostedCatalog(ctx context.Context, base string) (*HostedCatalog, error) {
+	raw, err := c.fetchVoiceResponse(ctx, base)
+	if err != nil {
+		return nil, err
+	}
+	return parseHostedCatalog(raw)
+}
+
+func (c *Client) fetchVoiceResponse(ctx context.Context, ttsAPIBaseURL string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
@@ -424,7 +440,7 @@ func (c *Client) FetchVoices(ctx context.Context, ttsAPIBaseURL string) ([]Voice
 		return nil, fmt.Errorf("decoding voice response: %w", err)
 	}
 
-	return parseVoiceResponse(raw)
+	return raw, nil
 }
 
 // ResolveStatusURL prepends the API base URL to a relative status_url.

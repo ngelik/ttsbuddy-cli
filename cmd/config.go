@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/ngelik/ttsbuddy-cli/internal/api"
 	"github.com/ngelik/ttsbuddy-cli/internal/config"
 	"github.com/spf13/cobra"
 )
@@ -87,6 +88,12 @@ var configSetCmd = &cobra.Command{
 			return &exitError{code: 2, msg: "credential must start with 'ttsb_' or 'ttsa_' and match the expected credential format"}
 		}
 
+		if key == "voice" {
+			value = api.CanonicalVoiceID(value)
+			if value == "" {
+				return &exitError{code: 2, msg: "unknown voice; select a voice ID from ttsbuddy voices"}
+			}
+		}
 		if err := config.Set(key, value); err != nil {
 			code := 1 // runtime/IO error
 			if _, ok := err.(*config.ValidationError); ok {

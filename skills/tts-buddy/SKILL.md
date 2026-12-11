@@ -144,7 +144,7 @@ import os, subprocess
 run_env = os.environ.copy()
 run_env["TTSBUDDY_CONFIG_DIR"] = config_dir  # retained absolute run path
 result = subprocess.run(
-    [cli_path, "voices", "--language", "en", "--engine", "supertonic",
+    [cli_path, "voices", "--language", "en",
      "--recommended", "--json"],
     env=run_env, capture_output=True, text=True,
 )
@@ -202,7 +202,7 @@ The website preview is a separate browser workflow.
 For a user asking to narrate their own content, use real authenticated mode.
 If intentionally testing the CLI demo, follow the current demo guide.
 Its short public credential, `ttsb_demo_cli`, belongs in the explicit `--key`
-flag with the demo endpoint, not in `TTSBUDDY_API_KEY`.
+flag with the demo endpoint, not in `TTSBUDDY_API_KEY`. The fixed recordings use `st_m1/en` at 1.0×.
 
 ## 2. Prepare the CLI and execution context
 
@@ -524,13 +524,11 @@ may use `TTSBUDDY_ACCOUNT_DELETION_URL` with the explicit
 Query the catalog instead of guessing IDs or speed ranges:
 
 ```sh
-"$TTSBUDDY_BIN" voices --language en --engine supertonic --recommended --json
+"$TTSBUDDY_BIN" voices --language en --recommended --json
 ```
 
 Replace the language and optional engine filter with the user’s requirements.
-This command filters the built-in curated catalog; it is not a live availability
-check. Add `--all` to fetch the live catalog. If that fetch fails, the CLI falls
-back to the curated catalog and warns on stderr unless `--quiet` is set.
+Voice discovery and recommendations use the deployed catalog. Use `--offline` to inspect the bundled inventory when disconnected.
 
 Inspect the returned voice’s:
 
@@ -546,16 +544,15 @@ Missing metadata means unknown, not unsupported or unlimited. If filtering
 returns no voices, broaden the filter or consult the catalog; do not invent
 an ID.
 
-For multilingual Supertonic voices, select the spoken language separately.
+Use the English IDs returned by live discovery. A complete pre-cutover inventory reports ten Supertonic styles. After activation it reports 28 canonical Nano speakers, including British Emma as `nano:bf_emma`. A paused or unavailable catalog stops new English requests. Other supported languages continue to use Supertonic.
 Set voice, language, and speed explicitly when reproducibility matters.
 `speak` resolves flags, environment, local configuration, then built-in defaults
-(`st_m1`, `en`, speed `1.2`). `web` sends voice, language, and speed only when
+(the deployed English default, speed `1.2`). `web` sends voice, language, and speed only when
 their flags are explicit; otherwise the backend uses account preferences.
 Local voice/language/speed configuration and environment variables do not
 override those omitted `web` options.
 
-These `--language` examples use the current Supertonic catalog. Pass a
-supported language code with each current `st_*` voice.
+After activation the English default is `nano:af_heart`. Choose a current English speaker when a saved style has retired.
 
 ## 5. Prepare narration input
 
@@ -615,7 +612,7 @@ a new key inside an automatic retry loop.
 Create the output parent directory first.
 
 ```sh
-# Supertonic voice: pass its language explicitly.
+# Send the selected voice ID and language together.
 "$TTSBUDDY_BIN" speak --file "$INPUT_FILE" \
   --voice "$VOICE_ID" \
   --language "$LANGUAGE" \
@@ -630,14 +627,14 @@ spoken language:
 
 ```sh
 "$TTSBUDDY_BIN" speak --file "$INPUT_FILE" \
-  --voice st_m1 --language en --speed 1.2 \
+  --voice nano:af_heart --language en --speed 1.2 \
   --idempotency-key "$REQUEST_KEY" --output "$OUTPUT_FILE" --json
 ```
 
 For a public webpage:
 
 ```sh
-# Supertonic voice: pass its language explicitly.
+# Send the selected voice ID and language together.
 "$TTSBUDDY_BIN" web "$PUBLIC_URL" \
   --voice "$VOICE_ID" \
   --language "$LANGUAGE" \
@@ -652,7 +649,7 @@ spoken language:
 
 ```sh
 "$TTSBUDDY_BIN" web "$PUBLIC_URL" \
-  --voice st_m1 --language en --speed 1.2 \
+  --voice nano:af_heart --language en --speed 1.2 \
   --idempotency-key "$REQUEST_KEY" --output "$OUTPUT_FILE" --json
 ```
 
@@ -817,7 +814,7 @@ Example request body:
 ```json
 {
   "text": "Original text to narrate",
-  "voice": "st_m1",
+  "voice": "nano:af_heart",
   "language": "en",
   "speed": 1
 }

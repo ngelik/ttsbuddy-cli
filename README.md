@@ -2,7 +2,7 @@
 
 Convert text, Markdown files, and webpages to MP3 with the [TTS Buddy](https://www.ttsbuddy.com) API. Use it interactively, in shell scripts, or with AI agents.
 
-- Choose from 10 Supertonic voice styles across 31 supported languages.
+- Choose from 28 US and UK English Nano voices and 10 Supertonic styles across 30 other languages.
 - Read inline text, files, or stdin; extract readable articles from webpages.
 - Save audio locally, return JSON, and recover existing jobs without submitting them again.
 - Sign in through a browser or email, or use credentials for automation.
@@ -75,7 +75,7 @@ ttsbuddy status <job_id> --watch --json
 ttsbuddy download <job_id> --output recovered.mp3 --json
 ```
 
-For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. `--language` selects one of the supported language modes for the current Supertonic (`st_*`) catalog.
+For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. For English, choose a `nano:` voice such as `nano:bf_emma`. Run `ttsbuddy voices --language en --engine nano --json` for all speakers, accents and preview URLs. For other supported languages use a Supertonic style and its language code. Existing recordings remain available through `status` and `download`.
 
 ## Commands
 
@@ -83,7 +83,7 @@ For `speak` and `web`, `--json` alone returns the API response without downloadi
 | --- | --- |
 | `speak` | Convert text, a file, or stdin to speech |
 | `web <url>` | Extract and narrate a readable webpage |
-| `voices` | Browse the built-in voice list; `--all` requests the live catalog |
+| `voices` | Browse deployed voices, or use `--offline` for the bundled inventory |
 | `status [job_id]` | Inspect a job; omit the ID to use the last local job |
 | `download <job_id>` | Save audio from an existing job, polling if needed |
 | `auth` | Sign in, inspect the stored CLI session, or log out |
@@ -159,3 +159,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and contribution guidance, and 
 ## License
 
 [MIT](LICENSE)
+
+For the currently deployed English catalog, run `ttsbuddy voices --all --language en`. The `voices --offline` command lists the bundled Nano inventory. English submissions verify live discovery. A complete pre-cutover catalog uses its native Supertonic IDs, activation selects Nano, and a paused or unavailable English catalog stops new English requests. Existing job IDs remain accessible through `status` and `download`.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,7 @@ type ResolvedConfig struct {
 	TTSAPIBaseURL       string
 	AllowCustomAPIURL   bool
 	Voice               string
+	VoiceDefaulted      bool `json:"-"`
 	Language            string
 	Speed               float64
 	OutputDir           string
@@ -45,7 +47,7 @@ func Resolve(cfg *Config, flags FlagValues) (*ResolvedConfig, []string) {
 		ClerkFrontendAPIURL: DefaultClerkFAPIURL,
 		TTSAPIBaseURL:       or(cfg.TTSAPIBaseURL, DefaultTTSAPIBaseURL),
 		AllowCustomAPIURL:   cfg.AllowCustomAPIURL,
-		Voice:               or(cfg.DefaultVoice, DefaultVoice),
+		Voice:               cfg.DefaultVoice,
 		Language:            or(cfg.DefaultLanguage, DefaultLanguage),
 		Speed:               orFloat(cfg.DefaultSpeed, DefaultSpeed),
 		OutputDir:           or(cfg.OutputDir, DefaultOutputDir),
@@ -68,6 +70,10 @@ func Resolve(cfg *Config, flags FlagValues) (*ResolvedConfig, []string) {
 
 	// Layer 3: flags override everything.
 	applyFlags(r, flags)
+	if r.Voice == "" && flags.Voice == nil {
+		r.VoiceDefaulted = true
+		r.Voice = DefaultVoiceForLanguage(r.Language)
+	}
 
 	return r, warnings
 }
@@ -169,4 +175,16 @@ func orFloat(val, fallback float64) float64 {
 		return val
 	}
 	return fallback
+}
+
+func DefaultVoiceForLanguage(language string) string {
+	language = strings.ToLower(strings.TrimSpace(language))
+	switch language {
+	case "", "en", "en-us":
+		return DefaultVoice
+	case "en-gb":
+		return "nano:bf_emma"
+	default:
+		return "st_m1"
+	}
 }
