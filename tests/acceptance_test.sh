@@ -498,7 +498,10 @@ if [ "$p3_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null;
 fi
 if [ "$p3_exit" -eq 0 ]; then
     pass "P.3 stdin + no-download"
-    if grep -q "https://" "$TB_OUT/_stderr" 2>/dev/null; then
+    if grep -q '^https://' "$TB_OUT/_stderr" || {
+        [ "${TTSBUDDY_ALLOW_CUSTOM_API_URL:-}" = "true" ] &&
+        grep -Eq '^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?/' "$TB_OUT/_stderr"
+    }; then
         pass "P.3 URL on stderr"
     else
         fail "P.3 URL on stderr" "no URL found"
