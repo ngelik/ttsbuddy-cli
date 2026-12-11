@@ -453,6 +453,7 @@ func TestSpeakJSONPreservesProgressAndStats(t *testing.T) {
 			"success":   true,
 			"status":    "completed",
 			"job_id":    "json-stats-job",
+			"audio":     map[string]string{"effective_engine": "nano", "native_voice": "af_heart", "model_revision": "74ec0d16e3271ff5db552502651ce0b98c6fe6a1"},
 			"audio_url": sameOriginAudioURL(r),
 			"progress": map[string]interface{}{
 				"phase": "finalizing",
@@ -473,6 +474,9 @@ func TestSpeakJSONPreservesProgressAndStats(t *testing.T) {
 	assertValidJSON(t, r.Stdout)
 	assertContains(t, r.Stdout, "\"progress\"", "stdout")
 	assertContains(t, r.Stdout, "\"stats\"", "stdout")
+	assertContains(t, r.Stdout, `"effective_engine": "nano"`, "stdout")
+	assertContains(t, r.Stdout, `"native_voice": "af_heart"`, "stdout")
+	assertContains(t, r.Stdout, `"model_revision": "74ec0d16e3271ff5db552502651ce0b98c6fe6a1"`, "stdout")
 	if r.Stderr != "" {
 		t.Errorf("--json should not write to stderr, got: %q", r.Stderr)
 	}
@@ -966,10 +970,10 @@ func TestSpeakCanonicalizesAmericanEnglishAliasForRetainedVoice(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "en-us-job", "audio_url": sameOriginAudioURL(r)})
 	}))
-	r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "st_m1", "--language", "en-US", "--idempotency-key", "owner-retry-key", "--no-download")
+	r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "nano:af_heart", "--language", "en-US", "--idempotency-key", "owner-retry-key", "--no-download")
 	assertExitCode(t, r, 0)
 	receivedMu.Lock()
-	if received["voice"] != "st_m1" || received["language"] != "en" {
+	if received["voice"] != "nano:af_heart" || received["language"] != "en" {
 		t.Fatalf("request was not canonicalized: %#v", received)
 	}
 	if len(receivedKeys) != 1 || receivedKeys[0] != "owner-retry-key" {
@@ -977,7 +981,7 @@ func TestSpeakCanonicalizesAmericanEnglishAliasForRetainedVoice(t *testing.T) {
 	}
 	receivedMu.Unlock()
 	for range 2 {
-		r = runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "st_m1", "--language", "en-US", "--no-download")
+		r = runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "nano:af_heart", "--language", "en-US", "--no-download")
 		assertExitCode(t, r, 0)
 	}
 	receivedMu.Lock()
@@ -985,9 +989,9 @@ func TestSpeakCanonicalizesAmericanEnglishAliasForRetainedVoice(t *testing.T) {
 	if len(receivedKeys) != 3 || receivedKeys[1] == "" || receivedKeys[1] != receivedKeys[2] {
 		t.Fatalf("auto-generated idempotency key was not stable: %q", receivedKeys)
 	}
-	legacyKey := api.GenerateFromContent("hello", "st_m1", 1.2, "en-us")
-	if receivedKeys[1] != legacyKey {
-		t.Fatalf("auto-generated key changed from the v0.16 en-us identity: got %q, want %q", receivedKeys[1], legacyKey)
+	expectedKey := api.GenerateFromContent("hello", "nano:af_heart", 1.2, "en-us")
+	if receivedKeys[1] != expectedKey {
+		t.Fatalf("auto-generated key changed from the original en-us input: got %q, want %q", receivedKeys[1], expectedKey)
 	}
 }
 
@@ -1071,7 +1075,7 @@ func TestSpeakRejectsLanguageForRetiredVoice(t *testing.T) {
 	env := append(envForTest(home, "https://example.com/v1/agent-tts", "ttsb_test_key"), "TTSBUDDY_ALLOW_CUSTOM_API_URL=true")
 	r := runCLI(t, env, "speak", "-v", "ff_siwis", "--language", "fr", "bonjour")
 	assertExitCode(t, r, 2)
-	assertContains(t, r.Stderr, "supported language code", "stderr")
+	assertContains(t, r.Stderr, "ttsbuddy voices", "stderr")
 }
 
 // --- Regression tests ---
@@ -1270,4 +1274,44 @@ func TestStatusPollPermanentError(t *testing.T) {
 // Ensure speak uses the config module correctly
 func init() {
 	_ = config.DefaultVoice // import used
+}
+
+func TestSpeakDefaultedAndSavedVoiceDistinguished(t *testing.T) {
+	posts := make(chan api.SpeakRequest, 10)
+	endpoint := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req api.SpeakRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		posts <- req
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "status": "completed", "job_id": "test", "audio_url": sameOriginAudioURL(r)})
+	}))
+	env := envForTest(t.TempDir(), endpoint, "ttsb_test_key")
+	for _, tc := range []struct {
+		args            []string
+		voice, language string
+	}{
+		{nil, "nano:af_heart", "en"}, {[]string{"--language", "de"}, "st_m1", "de"},
+		{[]string{"--voice", "nano:bf_emma", "--language", "en-GB"}, "nano:bf_emma", "en"},
+	} {
+		args := append([]string{"speak", "test", "--no-download"}, tc.args...)
+		got := runCLI(t, env, args...)
+		assertExitCode(t, got, 0)
+		var actual api.SpeakRequest
+		select {
+		case actual = <-posts:
+		default:
+			t.Fatal("submission was missing")
+		}
+		if actual.Voice != tc.voice || actual.Language != tc.language {
+			t.Fatalf("wrong request %+v", actual)
+		}
+	}
+	assertExitCode(t, runCLI(t, env, "config", "set", "voice", "st_m1"), 0)
+	old := runCLI(t, env, "speak", "saved stale default", "--no-download")
+	assertExitCode(t, old, 2)
+	assertContains(t, old.Stderr, "ttsbuddy voices", "stderr")
+	if len(posts) != 0 {
+		t.Fatalf("stale English selection reached API, got %d submissions", len(posts))
+	}
 }

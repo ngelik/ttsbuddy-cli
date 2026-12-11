@@ -1,6 +1,6 @@
 # TTS Buddy for Hermes Agent
 
-This native Hermes provider invokes the installed TTS Buddy CLI for authentication, submission, polling, and MP3 downloads. The CLI sends synthesis text to the TTS Buddy API and uses the account's available usage quota; each synthesis is marked with the `agent` execution context. The plugin does not install software, log in, or purchase plans. Speech was validated with Hermes Agent 0.21.7 and TTS Buddy CLI 0.15.1; account deletion forwarding requires TTS Buddy CLI 0.16.0 or newer. The minimum Hermes version is 0.21.7.
+This native Hermes provider invokes the installed TTS Buddy CLI for authentication, submission, polling, and MP3 downloads. The CLI sends synthesis text to the TTS Buddy API and uses the account's available usage quota; each synthesis is marked with the `agent` execution context. The plugin does not install software, log in, or purchase plans. Account deletion forwarding requires TTS Buddy CLI 0.16.0 or newer. The minimum Hermes version is 0.21.7.
 
 ## Install
 
@@ -21,7 +21,7 @@ Set the global TTS provider and voice in the Hermes profile's `config.yaml`:
 ```yaml
 tts:
   provider: ttsbuddy
-  voice: st_m1
+  voice: nano:af_heart
   speed: 1.0
 ```
 
@@ -34,11 +34,11 @@ plugins:
       settings:
         cli_path: /usr/local/bin/ttsbuddy
         cli_config_dir: /home/hermes/.config/ttsbuddy
-        language: fr
+        language: en
         poll_timeout_seconds: 600
 ```
 
-`cli_path` defaults to `ttsbuddy`. `cli_config_dir` is optional. `language` applies only to Supertonic voices. `poll_timeout_seconds` must be between 30 and 1800. The voice picker reads the CLI's curated offline catalog; voice IDs select the engine, so there is no separate model setting.
+`cli_path` defaults to `ttsbuddy`. `cli_config_dir` is optional. Use a Nano-capable CLI for English. Its 28 English voices use IDs such as `nano:af_heart` and `nano:bf_emma`. For another supported language, set its language code and use a Supertonic ID such as `st_m1` for French. `poll_timeout_seconds` must be between 30 and 1800. The voice picker reads the CLI's curated offline catalog; voice IDs select the engine, so there is no separate model setting.
 
 Choose one credential route for the active profile:
 

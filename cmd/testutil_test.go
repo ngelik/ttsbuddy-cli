@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ngelik/ttsbuddy-cli/internal/api"
 	"github.com/ngelik/ttsbuddy-cli/internal/webpage"
 )
 
@@ -20,6 +21,9 @@ import (
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("TTSBUDDY_TEST_HELPER") != "1" {
 		return
+	}
+	if os.Getenv("TTSBUDDY_TTS_API_BASE_URL") == "" {
+		liveEnglishMode = func(context.Context, string) (api.EnglishMode, error) { return api.EnglishNano, nil }
 	}
 	// Find the "--" separator, everything after is CLI args
 	args := os.Args

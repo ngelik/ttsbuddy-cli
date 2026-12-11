@@ -65,8 +65,8 @@ Input can be provided as:
 
 func init() {
 	speakCmd.Flags().StringVarP(&speakFile, "file", "f", "", "read text from file")
-	speakCmd.Flags().StringVarP(&speakVoice, "voice", "v", "", "voice ID (default: st_m1)")
-	speakCmd.Flags().StringVarP(&speakLanguage, "language", "l", "", "language code for Supertonic voices (e.g. en, fr, de, ja, ko)")
+	speakCmd.Flags().StringVarP(&speakVoice, "voice", "v", "", "voice ID (English default: nano:af_heart)")
+	speakCmd.Flags().StringVarP(&speakLanguage, "language", "l", "", "narration language code (e.g. en, fr, de, ja, ko)")
 	speakCmd.Flags().Float64VarP(&speakSpeed, "speed", "s", 0, "speed 0.5-1.5 (default: 1.2)")
 	speakCmd.Flags().StringVarP(&speakOutput, "output", "o", "", "output file (- for stdout)")
 	speakCmd.Flags().StringVar(&speakOutputDir, "output-dir", "", "directory for auto-named files")
@@ -133,6 +133,9 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 
 	// 4. Resolve voice and speed
 	voice := resolved.Voice
+	if resolved.VoiceDefaulted && !cmd.Flags().Changed("voice") {
+		voice = submissionDefaultVoice(resolved)
+	}
 	if canonicalVoice := api.CanonicalVoiceID(voice); canonicalVoice != "" {
 		voice = canonicalVoice
 	}
@@ -148,18 +151,13 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 		return &exitError{code: 2, msg: fmt.Sprintf("invalid language code: %s", language)}
 	}
 
-	if strings.HasPrefix(voice, "st_") {
-		if language == "" {
-			language = config.DefaultLanguage
-		}
-	} else if languageExplicit {
-		return &exitError{code: 2, msg: "--language must be a supported language code for the selected current voice"}
-	} else {
-		language = ""
+	if language == "" {
+		language = config.DefaultLanguage
 	}
 	identityLanguage := language
-	if language == "en-us" {
-		language = api.CanonicalRetainedLanguageCode(voice, language)
+	voice, language, err = resolveSubmissionVoice(cmd.Context(), resolved, voice, language, speed, resolved.VoiceDefaulted && !cmd.Flags().Changed("voice"))
+	if err != nil {
+		return err
 	}
 
 	// 5. Generate idempotency key
@@ -172,12 +170,6 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 		} else {
 			idemKey = api.GenerateFromContent(text, voice, speed, identityLanguage)
 		}
-	}
-	// Idempotency keys do not prove that a request was previously accepted.
-	// Reject retired tuples before POST; accepted historical work remains
-	// available through its owner-bound job ID and status/download commands.
-	if !api.IsRetainedVoiceLanguagePair(voice, orDefaultLanguage(language)) {
-		return &exitError{code: 2, msg: "selected voice and language are no longer available; choose a voice-language pair from `ttsbuddy voices`"}
 	}
 
 	// 6. Create API client
@@ -231,11 +223,23 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 	return handleSpeakResponse(ctx, client, req, resp, status, resolved, allowFreshDownloadRetry)
 }
 
-func orDefaultLanguage(language string) string {
-	if strings.TrimSpace(language) == "" {
-		return config.DefaultLanguage
+// The public CLI demo returns an existing Supertonic recording for its fixed examples.
+func isRecordedDemo(settings *config.ResolvedConfig) bool {
+	return settings.APIKey == "ttsb_demo_cli" && doctorMode(settings.APIURL) == "demo"
+}
+
+func submissionDefaultVoice(settings *config.ResolvedConfig) string {
+	if isRecordedDemo(settings) {
+		return "st_m1"
 	}
-	return language
+	return config.DefaultVoiceForLanguage(settings.Language)
+}
+
+func validSubmissionVoice(settings *config.ResolvedConfig, voice, language string, speed float64) bool {
+	if isRecordedDemo(settings) {
+		return voice == "st_m1" && language == "en" && (speed == 0 || speed == 1)
+	}
+	return api.IsRetainedVoiceLanguagePair(voice, language)
 }
 
 func handleSpeakResponse(ctx context.Context, client *api.Client, req api.SpeakRequest, resp *api.TTSResponse, status int, resolved *config.ResolvedConfig, allowFreshDownloadRetry bool) error {

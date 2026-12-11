@@ -831,7 +831,7 @@ func TestFetchVoices(t *testing.T) {
 		if r.URL.Path != "/api/v1/voices" {
 			t.Errorf("expected /api/v1/voices, got %s", r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`[{"id":"st_m1","name":"M1","gender":"Male","language":"American English","language_code":"en","engine":"supertonic"}]`))
+		_, _ = w.Write([]byte(`[{"id":"st_m1","name":"M1","gender":"Male","language":"French","language_code":"fr","engine":"supertonic"}]`))
 	}))
 	defer srv.Close()
 
@@ -857,7 +857,7 @@ func TestFetchVoicesFollowsPublicRedirectWithEmptyAPIURL(t *testing.T) {
 			if r.Header.Get("Authorization") != "" {
 				t.Fatalf("unexpected Authorization header on public voices request: %q", r.Header.Get("Authorization"))
 			}
-			_, _ = w.Write([]byte(`[{"id":"st_m1","name":"M1","gender":"Male","language":"American English","language_code":"en","engine":"supertonic"}]`))
+			_, _ = w.Write([]byte(`[{"id":"st_m1","name":"M1","gender":"Male","language":"French","language_code":"fr","engine":"supertonic"}]`))
 		default:
 			t.Errorf("unexpected path: %s", r.URL.Path)
 			http.NotFound(w, r)

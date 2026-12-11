@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,6 +13,7 @@ import (
 
 var (
 	voicesAll         bool
+	voicesOffline     bool
 	voicesLanguage    string
 	voicesEngine      string
 	voicesRecommended bool
@@ -24,8 +24,8 @@ var voicesCmd = &cobra.Command{
 	Short: "List available TTS voices",
 	Long: `List available TTS voices.
 
-By default, shows a curated offline-friendly list of voices.
-Use --all to fetch the full live catalog from the upstream TTS API.
+By default, fetches the currently deployed catalog. Use --offline for the bundled
+Nano inventory when disconnected. --all also requests the live catalog.
 
 Use --language and --engine to filter the catalog. Use --recommended to
 return one deterministic voice within those filters.`,
@@ -33,7 +33,7 @@ return one deterministic voice within those filters.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var voices []api.Voice
 
-		if voicesAll {
+		if !voicesOffline {
 			// Resolve TTS API base URL: env > config file > default.
 			// Config loading is best-effort — broken HOME won't block voices.
 			client := api.NewClient("", "", Version)
@@ -47,15 +47,11 @@ return one deterministic voice within those filters.`,
 			}
 
 			stderrMsg("Fetching voice catalog...\n")
-			live, err := client.FetchVoices(context.Background(), ttsBaseURL)
+			catalog, err := client.FetchHostedCatalog(cmd.Context(), ttsBaseURL)
 			if err != nil {
-				if !flagQuiet {
-					_, _ = fmt.Fprintln(os.Stderr, "Live voice catalog unavailable, showing curated list (catalog may be stale)")
-				}
-				voices = api.CuratedVoices()
-			} else {
-				voices = api.RetainedVoices(live)
+				return structuredExitError(1, "live voice catalog unavailable or incomplete", "CLI_ERROR", "CATALOG_UNAVAILABLE", "Retry live discovery or use ttsbuddy voices --offline for the bundled offline inventory.", true, 0)
 			}
+			voices = catalog.Voices
 		} else {
 			voices = api.CuratedVoices()
 		}
@@ -99,6 +95,8 @@ return one deterministic voice within those filters.`,
 
 func init() {
 	voicesCmd.Flags().BoolVar(&voicesAll, "all", false, "fetch full live voice catalog")
+	voicesCmd.Flags().BoolVar(&voicesOffline, "offline", false, "list the bundled catalog without checking availability")
+	voicesCmd.MarkFlagsMutuallyExclusive("offline", "all")
 	voicesCmd.Flags().StringVar(&voicesLanguage, "language", "", "filter by language code")
 	voicesCmd.Flags().StringVar(&voicesEngine, "engine", "", "filter by TTS engine")
 	voicesCmd.Flags().BoolVar(&voicesRecommended, "recommended", false, "return one deterministic recommended voice")

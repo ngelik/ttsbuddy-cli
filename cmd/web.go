@@ -97,14 +97,8 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 			return &exitError{code: 2, msg: fmt.Sprintf("invalid language code: %s", speakLanguage)}
 		}
 		identityLanguage = reqLanguage
-		if reqLanguage == "en-us" {
-			reqLanguage = api.CanonicalRetainedLanguageCode(reqVoice, reqLanguage)
-			if reqLanguage == "en-us" {
-				return &exitError{code: 2, msg: "selected language is no longer available; choose a supported language from `ttsbuddy voices`"}
-			}
-		}
-		if !api.IsRetainedLanguageCode(reqLanguage) {
-			return &exitError{code: 2, msg: "selected language is no longer available; choose a supported language from `ttsbuddy voices`"}
+		if !api.IsRetainedLanguageCode(reqLanguage) && !isEnglishLanguage(reqLanguage) {
+			return &exitError{code: 2, msg: "selected language is no longer available; choose a supported language from ttsbuddy voices --all"}
 		}
 	}
 	if speedExplicit {
@@ -113,13 +107,19 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 			return &exitError{code: 2, msg: fmt.Sprintf("speed must be between 0.5 and 1.5 (got %.2f)", reqSpeed)}
 		}
 	}
-	if voiceExplicit {
-		language := reqLanguage
-		if language == "" {
-			language = config.DefaultLanguage
+	if voiceExplicit && languageExplicit {
+		var err error
+		reqVoice, reqLanguage, err = resolveSubmissionVoice(cmd.Context(), resolved, reqVoice, reqLanguage, reqSpeed, false)
+		if err != nil {
+			return err
 		}
-		if !api.IsRetainedVoiceLanguagePair(reqVoice, language) {
-			return &exitError{code: 2, msg: "selected voice and language are no longer available; choose a voice-language pair from `ttsbuddy voices`"}
+	} else if !isRecordedDemo(resolved) && (isEnglishLanguage(reqLanguage) || strings.HasPrefix(reqVoice, "nano:")) {
+		mode, err := englishModeForSubmission(cmd.Context(), resolved)
+		if err != nil {
+			return err
+		}
+		if mode == api.EnglishSupertonic && (reqLanguage == "en-gb" || strings.HasPrefix(reqVoice, "nano:")) {
+			return unavailableVoiceError()
 		}
 	}
 

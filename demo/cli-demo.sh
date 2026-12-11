@@ -7,6 +7,7 @@ cd "$ROOT_DIR"
 DEMO_API_URL="https://www.ttsbuddy.com/v1/cli-demo"
 DEMO_API_KEY="ttsb_demo_cli"
 CLI_KEY_ARGS=()
+DEMO_VOICE="st_m1"
 
 redact_api_key() {
   local key="${1:-}"
@@ -24,6 +25,7 @@ redact_api_key() {
 }
 
 if [[ "${TTSBUDDY_DEMO_USE_REAL_KEY:-}" == "1" ]]; then
+  DEMO_VOICE="nano:af_heart"
   : "${TTSBUDDY_API_KEY:?TTSBUDDY_API_KEY is required when TTSBUDDY_DEMO_USE_REAL_KEY=1}"
   export TTSBUDDY_API_URL="${TTSBUDDY_API_URL:-https://www.ttsbuddy.com/v1/agent-tts}"
 else
@@ -61,20 +63,20 @@ fi
 echo
 
 echo "1. Incident handoff Markdown -> MP3"
-run_demo_cli speak -f demo/oncall-summary.md --voice st_m1 --language en --speed 1.0 -o out/oncall-summary.mp3
+run_demo_cli speak -f demo/oncall-summary.md --voice "$DEMO_VOICE" --language en --speed 1.0 -o out/oncall-summary.mp3
 ls -lh out/oncall-summary.mp3
 echo
 
 echo "2. Release notes Markdown -> JSON response"
-run_demo_cli speak -f demo/release-notes.md --voice st_m1 --language en --speed 1.0 --json
+run_demo_cli speak -f demo/release-notes.md --voice "$DEMO_VOICE" --language en --speed 1.0 --json
 echo
 
 echo "3. Public docs webpage -> audio URL"
-run_demo_cli web https://www.ttsbuddy.com/docs/developers/cli --voice st_m1 --language en --speed 1.0 --no-download
+run_demo_cli web https://www.ttsbuddy.com/docs/developers/cli --voice "$DEMO_VOICE" --language en --speed 1.0 --no-download
 echo
 
 echo "4. Raw MP3 stdout -> file"
-run_demo_cli speak -f demo/oncall-summary.md --voice st_m1 --language en --speed 1.0 -o - > out/oncall-summary-stdout.mp3
+run_demo_cli speak -f demo/oncall-summary.md --voice "$DEMO_VOICE" --language en --speed 1.0 -o - > out/oncall-summary-stdout.mp3
 ls -lh out/oncall-summary-stdout.mp3
 echo
 

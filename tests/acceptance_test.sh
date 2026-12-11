@@ -261,8 +261,23 @@ fi
 # --- Seed config ---
 
 echo "📋 Setup"
+if ! tb voices --language en --recommended --json >"$TB_OUT/deployed-english.json" 2>"$TB_OUT/_stderr"; then
+    echo "❌ Could not verify the deployed English voice catalog."
+    exit 1
+fi
+deployed_voice=$(jq -er '.[0].id // empty' "$TB_OUT/deployed-english.json") || {
+    echo "❌ English synthesis is paused; release acceptance requires a working English route."
+    exit 1
+}
+case "$deployed_voice" in
+    nano:af_heart) english_engine=nano; english_count=28; alternate_voice=nano:am_liam ;;
+    st_m1) english_engine=supertonic; english_count=10; alternate_voice=st_m2 ;;
+    *) echo "❌ Unrecognized deployed English recommendation."; exit 1 ;;
+esac
+deployed_count=$((300 + english_count))
+echo "  Deployed English engine: $english_engine"
 tb config set key "$TTSBUDDY_API_KEY" >/dev/null 2>&1
-tb config set voice st_m1 >/dev/null 2>&1
+tb config set voice "$deployed_voice" >/dev/null 2>&1
 tb config set speed 1.25 >/dev/null 2>&1
 tb config set timeout 30s >/dev/null 2>&1
 tb config set output_dir "$TB_OUT" >/dev/null 2>&1
@@ -314,7 +329,7 @@ echo "📋 B. Config and Precedence"
 run_test_stdout "B.1 config" 0 "1.25" tb config
 run_test_json   "B.2 config --json" tb config --json
 run_test_stdout "B.3 config get key" 0 "_..." tb config get key
-run_test_stdout "B.4 config get voice" 0 "st_m1" tb config get voice
+run_test_stdout "B.4 config get voice" 0 "$deployed_voice" tb config get voice
 run_test_stdout "B.5 config get speed" 0 "1.25" tb config get speed
 run_test_stdout "B.6 config get timeout" 0 "30s" tb config get timeout
 
@@ -324,7 +339,7 @@ set +e
 val=$(tb config get voice 2>/dev/null)
 set -e
 if [ "$val" = "st_m2" ]; then pass "B.7 set/get voice"; else fail "B.7 set/get voice" "got '$val'"; fi
-tb config set voice st_m1 >/dev/null 2>&1
+tb config set voice "$deployed_voice" >/dev/null 2>&1
 
 # B.8: set speed, verify, reset
 tb config set speed 0.9 >/dev/null 2>&1
@@ -367,74 +382,64 @@ echo ""
 echo "📋 C. Voices"
 
 set +e
-tb voices >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
+tb voices --offline >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
 voices_exit=$?
 set -e
 if [ "$voices_exit" -eq 0 ]; then
     count=$(tail -n +3 "$TB_OUT/_stdout" | wc -l | tr -d ' ')
-    if [ "$count" -eq 310 ] \
+    if [ "$count" -eq 328 ] \
         && grep -q "st_f1" "$TB_OUT/_stdout" \
-        && grep -q "Ava" "$TB_OUT/_stdout" \
+        && grep -q "nano:af_heart" "$TB_OUT/_stdout" \
         && grep -q "Louis" "$TB_OUT/_stdout" \
         && ! grep -Eq '(^|[[:space:]])(F1|M1)([[:space:]]|$)' "$TB_OUT/_stdout"; then
         pass "C.1 voices (retained native names)"
     else
-        fail "C.1 voices" "expected exactly 310 rows with retained native names and no raw F1/M1 labels, got $count"
+        fail "C.1 voices" "expected exactly 328 rows with retained native names and no raw F1/M1 labels, got $count"
     fi
 else
     fail "C.1 voices" "exit $voices_exit"
 fi
 
 set +e
-tb voices --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
+tb voices --offline --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
 set -e
 if jq -e '
-    length == 310
-    and any(.[]; .id == "st_f1" and .name == "Ava" and .language_code == "en")
+    length == 328
+    and any(.[]; .id == "nano:af_heart" and .name == "Heart" and .language_code == "en")
     and any(.[]; .id == "st_m1" and .name == "Louis" and .language_code == "fr")
-    and all(.[]; .name != "F1" and .name != "M1" and .engine == "supertonic" and (has("quality") | not))
+    and all(.[]; .name != "F1" and .name != "M1" and ((.engine == "supertonic" and .language_code != "en") or (.engine == "nano" and .language_code == "en")) and (has("quality") | not))
 ' "$TB_OUT/_stdout" >/dev/null 2>&1; then
     pass "C.2 voices --json (retained native names)"
 else
     fail "C.2 voices --json" "invalid JSON or incorrect retained catalog"
 fi
 
-# C.3/C.4: live catalog — may fail if API is down
-set +e
-tb voices --all >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
-c3_exit=$?
-set -e
-if [ "$c3_exit" -eq 0 ]; then
+# Live discovery must match the deployed stage captured before any synthesis.
+if tb voices --all >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"; then
     count=$(tail -n +3 "$TB_OUT/_stdout" | wc -l | tr -d ' ')
-    if [ "$count" -eq 310 ] \
-        && grep -q "st_f1" "$TB_OUT/_stdout" \
-        && grep -q "Ava" "$TB_OUT/_stdout" \
-        && grep -q "Louis" "$TB_OUT/_stdout" \
-        && ! grep -Eq '(^|[[:space:]])(F1|M1)([[:space:]]|$)' "$TB_OUT/_stdout"; then
-        pass "C.3 voices --all (retained native names)"
+    if [ "$count" -eq "$deployed_count" ] &&
+        grep -q "$deployed_voice" "$TB_OUT/_stdout" &&
+        grep -q "Louis" "$TB_OUT/_stdout" &&
+        ! grep -Eq '(^|[[:space:]])(F1|M1)([[:space:]]|$)' "$TB_OUT/_stdout"; then
+        pass "C.3 voices --all (deployed native names)"
     else
-        fail "C.3 voices --all" "expected exactly 310 rows with retained native names and no raw F1/M1 labels, got $count voices"
+        fail "C.3 voices --all" "deployed rows or native names did not match"
     fi
 else
-    fail "C.3 voices --all" "exit non-zero"
+    fail "C.3 voices --all" "live voice discovery did not complete"
 fi
 
-set +e
-tb voices --all --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
-set -e
-if jq -e '
-    length == 310
-    and any(.[]; .id == "st_f1" and .name == "Ava" and .language_code == "en")
-    and any(.[]; .id == "st_m1" and .name == "Louis" and .language_code == "fr")
-    and all(.[]; .name != "F1" and .name != "M1" and .engine == "supertonic" and (has("quality") | not))
-' "$TB_OUT/_stdout" >/dev/null 2>&1; then
-    if [ ! -s "$TB_OUT/_stderr" ] || grep -q "Live voice catalog unavailable, showing curated list" "$TB_OUT/_stderr"; then
-        pass "C.4 voices --all --json (catalog or explicit fallback warning)"
-    else
-        fail "C.4 voices --all --json" "stderr_empty=false"
-    fi
+if tb voices --all --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr" &&
+    [ ! -s "$TB_OUT/_stderr" ] &&
+    jq -e --arg engine "$english_engine" --arg id "$deployed_voice" --argjson expected "$english_count" '
+        ([.[] | select(.language_code == "en")] | length == $expected and all(.[]; .engine == $engine))
+        and any(.[]; .id == $id and .language_code == "en")
+        and ([.[] | select(.language_code != "en")] | length == 300 and all(.[]; .engine == "supertonic"))
+        and any(.[]; .id == "st_m1" and .name == "Louis" and .language_code == "fr")
+    ' "$TB_OUT/_stdout" >/dev/null 2>&1; then
+    pass "C.4 voices --all --json (verified deployed catalog)"
 else
-    fail "C.4 voices --all --json" "invalid JSON or incorrect retained catalog"
+    fail "C.4 voices --all --json" "invalid deployed catalog or unexpected diagnostic"
 fi
 echo ""
 
@@ -498,7 +503,10 @@ if [ "$p3_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null;
 fi
 if [ "$p3_exit" -eq 0 ]; then
     pass "P.3 stdin + no-download"
-    if grep -q "https://" "$TB_OUT/_stderr" 2>/dev/null; then
+    if grep -q '^https://' "$TB_OUT/_stderr" || {
+        [ "${TTSBUDDY_ALLOW_CUSTOM_API_URL:-}" = "true" ] &&
+        grep -Eq '^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?/' "$TB_OUT/_stderr"
+    }; then
         pass "P.3 URL on stderr"
     else
         fail "P.3 URL on stderr" "no URL found"
@@ -515,7 +523,7 @@ if [ -s "$TB_OUT/t4.mp3" ]; then pass "P.4 md file exists"; else fail "P.4 md fi
 echo "    ⏳ waiting ${POST_DELAY}s..."
 sleep "$POST_DELAY"
 set +e
-tb speak "Yo" -v st_m1 -s 0.7 --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p5" -o - >"$TB_OUT/t5.mp3" 2>"$TB_OUT/_stderr"
+tb speak "Yo" -v "$alternate_voice" -s 0.7 --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p5" -o - >"$TB_OUT/t5.mp3" 2>"$TB_OUT/_stderr"
 p5_exit=$?
 set -e
 if [ "$p5_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null; then
@@ -523,7 +531,7 @@ if [ "$p5_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null;
     RATE_LIMITED_COUNT=$((RATE_LIMITED_COUNT + 1))
     sleep "$POST_DELAY"
     set +e
-    tb speak "Yo" -v st_m1 -s 0.7 --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p5-retry" -o - >"$TB_OUT/t5.mp3" 2>"$TB_OUT/_stderr"
+    tb speak "Yo" -v "$alternate_voice" -s 0.7 --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p5-retry" -o - >"$TB_OUT/t5.mp3" 2>"$TB_OUT/_stderr"
     p5_exit=$?
     set -e
 fi

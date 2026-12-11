@@ -21,11 +21,11 @@ Check each item after verifying. Run `make test` for unit tests, `make test-live
 - [ ] `--json -o -`: exit 2 (mutually exclusive)
 
 ## Request Parameters
-- [ ] Default voice (`st_m1`) and speed (`1.2`)
-- [ ] Custom voice: `-v st_m2`
+- [ ] Default English voice (`nano:af_heart`) and speed (`1.2`)
+- [ ] Custom English voice: `-v nano:bf_emma --language en`
 - [ ] Custom speed: `-s 0.8`
 - [ ] Speed out of range: `-s 2.0` → exit 2
-- [ ] `st_*` voice speed: `-v st_m1 -s 1.3` → requests 1.3 without capping
+- [ ] `st_*` voice speed: `-v st_m1 --language fr -s 1.3` → requests 1.3 without capping
 - [ ] `--timeout 30s`: custom poll timeout
 - [ ] `--idempotency-key custom-key`: override auto-generated key
 - [ ] Text > 500k chars → exit 2
@@ -85,9 +85,9 @@ Check each item after verifying. Run `make test` for unit tests, `make test-live
 - [ ] Gate matrix — unset/false/malformed flag, malformed allowlist, included/excluded verified user; GET/DELETE/Agent TTS remain unaffected
 - [ ] Existing permanent `api_key` remains byte-for-byte unchanged through login/logout
 - [ ] Temporary config directory/file modes are `0700`/`0600`; final local/server cleanup is confirmed
-- [ ] `ttsbuddy voices` — offline curated list with 310 retained pairs, localized names, and no raw `F1`/`M1` labels
-- [ ] `ttsbuddy voices --all` — live catalog fetch; Supertonic alias rows such as `code=F1` and `voice_id=st_f1` still display native names
-- [ ] `ttsbuddy voices --all` (upstream down) — fallback to curated + warning
+- [ ] `ttsbuddy voices --offline` — offline curated list with 328 supported pairs (28 English Nano voices and 300 non-English Supertonic selections), localized names, and no raw `F1`/`M1` labels
+- [ ] `ttsbuddy voices --all` — live catalog fetch with the deployed native voice names
+- [ ] `ttsbuddy voices --all` (upstream down) — report CATALOG_UNAVAILABLE with no guessed English recommendation
 - [ ] `ttsbuddy voices --json` — JSON array output
 - [ ] `ttsbuddy status <id>` — single GET, read-only
 - [ ] `ttsbuddy status` — uses last_job.json

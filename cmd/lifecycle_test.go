@@ -114,7 +114,7 @@ func TestStructuredSignupCompleteLifecycle(t *testing.T) {
 					t.Fatal("lifecycle synthesis omitted idempotency key")
 				}
 				var request map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request["text"] != "lifecycle synthesis" || request["voice"] != "st_m1" || request["speed"] != 0.9 {
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request["text"] != "lifecycle synthesis" || request["voice"] != "nano:af_heart" || request["speed"] != 0.9 {
 					t.Fatalf("unexpected lifecycle synthesis request: %#v err=%v", request, err)
 				}
 				w.WriteHeader(http.StatusAccepted)
@@ -123,7 +123,7 @@ func TestStructuredSignupCompleteLifecycle(t *testing.T) {
 				if r.URL.Query().Get("id") != "job_lifecycle" {
 					t.Fatalf("unexpected lifecycle status query: %s", r.URL.RawQuery)
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "status": "completed", "job_id": "job_lifecycle", "audio_url": audioServer + "/audio.mp3", "audio": map[string]any{"format": "mp3", "voice": "st_m1", "speed": 1.0}})
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "status": "completed", "job_id": "job_lifecycle", "audio_url": audioServer + "/audio.mp3", "audio": map[string]any{"format": "mp3", "voice": "nano:af_heart", "speed": 1.0}})
 			}
 		default:
 			t.Fatalf("unexpected backend path: %s", r.URL.Path)
@@ -137,7 +137,7 @@ func TestStructuredSignupCompleteLifecycle(t *testing.T) {
 		"TTSBUDDY_CLI_AUTH_URL=" + backendServer + "/v1/cli-auth",
 		"TTSBUDDY_API_URL=" + backendServer + "/v1/agent-tts",
 		"TTSBUDDY_ALLOW_CUSTOM_API_URL=true",
-		"TTSBUDDY_VOICE=st_m1",
+		"TTSBUDDY_VOICE=nano:af_heart",
 		"TTSBUDDY_SPEED=0.9",
 	}
 	started := runCLI(t, env, "auth", "email", "start", "--email", "signup-lifecycle@example.com", "--signup", "--json")
