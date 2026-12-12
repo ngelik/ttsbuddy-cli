@@ -26,6 +26,7 @@ type Voice struct {
 }
 
 const supertonicEngine = "supertonic"
+const PhononDefault = "phonon:default"
 
 // Accepted speed metadata is shared by the agent API and provider adapter.
 // Supertonic requests below 0.7 are accepted at the API boundary and then
@@ -199,7 +200,7 @@ func IsRetainedVoiceLanguagePair(voiceID, languageCode string) bool {
 		return language == "en"
 	}
 	_, ok := supertonicLanguageNames[language]
-	return id != "" && ok
+	return canonicalSupertonicVoiceID(id) != "" && ok
 }
 
 // CanonicalRetainedLanguageCode accepts a Nano speaker's matching regional locale.
@@ -215,6 +216,9 @@ func CanonicalRetainedLanguageCode(voiceID, languageCode string) string {
 // CanonicalVoiceID normalizes supported current voice IDs and aliases. It
 // returns an empty string for retired or unknown IDs.
 func CanonicalVoiceID(voiceID string) string {
+	if normalizeFilterValue(voiceID) == PhononDefault {
+		return PhononDefault
+	}
 	if v, ok := nanoVoices[strings.ToLower(strings.TrimSpace(voiceID))]; ok {
 		return v.ID
 	}
@@ -283,7 +287,7 @@ func RecommendedVoice(voices []Voice) (Voice, bool) {
 	}
 	candidates := append([]Voice(nil), voices...)
 	SortVoices(candidates)
-	for _, preferredID := range []string{config.DefaultVoice, "st_m1"} {
+	for _, preferredID := range []string{config.DefaultVoice, PhononDefault, "st_m1"} {
 		for _, voice := range candidates {
 			if voice.ID == preferredID {
 				return voice, true

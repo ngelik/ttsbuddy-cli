@@ -346,3 +346,41 @@ func TestHostedCatalogRequiresCompleteEnglishRolloutStates(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedCatalogPhononDefaultsExtendLegacyStyles(t *testing.T) {
+	var rows []map[string]any
+	for _, v := range CuratedVoices() {
+		if v.Engine == "nano" {
+			rows = append(rows, map[string]any{"code": v.ID, "language_code": "en", "engine": "nano"})
+			continue
+		}
+		if v.LanguageCode == "fr" {
+			rows = append(rows, map[string]any{"code": v.ID, "engine": supertonicEngine, "language_code": "fr", "supported_language_codes": supertonicLanguageCodes})
+		}
+	}
+	rawDefault := map[string]any{"id": PhononDefault, "name": "Phonon", "engine": "phonon", "min_speed": 0.7, "max_speed": 2.0, "recommended_speed": 1.2}
+	for _, tc := range []struct {
+		lang string
+		ok   bool
+	}{{"it", true}, {"no", true}, {"en", false}, {"it-IT", false}} {
+		raw, err := json.Marshal(map[string]any{"voices": rows, "total_count": len(rows), "language_defaults": map[string]any{tc.lang: rawDefault}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := parseHostedCatalog(raw)
+		if !tc.ok {
+			if err == nil {
+				t.Fatalf("accepted %s", tc.lang)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, ok := RecommendedVoice(FilterVoices(catalog.Voices, tc.lang, ""))
+		if !ok || v.ID != PhononDefault || v.LanguageCode != tc.lang || v.MaxSpeed == nil || *v.MaxSpeed != AcceptedSpeedMax ||
+			len(FilterVoices(catalog.Voices, "", "nano")) != 28 || len(FilterVoices(catalog.Voices, "", "supertonic")) != 300 {
+			t.Fatalf("wrong catalog for %s, voice=%+v", tc.lang, v)
+		}
+	}
+}

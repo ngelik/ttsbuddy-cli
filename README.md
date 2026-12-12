@@ -2,7 +2,7 @@
 
 Convert text, Markdown files, and webpages to MP3 with the [TTS Buddy](https://www.ttsbuddy.com) API. Use it interactively, in shell scripts, or with AI agents.
 
-- Choose from 28 US and UK English Nano voices and 10 Supertonic styles across 30 other languages.
+- Discover English Nano speakers, language-specific Phonon defaults, and named Supertonic voices in the live catalog.
 - Read inline text, files, or stdin; extract readable articles from webpages.
 - Save audio locally, return JSON, and recover existing jobs without submitting them again.
 - Sign in through a browser or email, or use credentials for automation.
@@ -75,7 +75,7 @@ ttsbuddy status <job_id> --watch --json
 ttsbuddy download <job_id> --output recovered.mp3 --json
 ```
 
-For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. For English, choose a `nano:` voice such as `nano:bf_emma`. Run `ttsbuddy voices --language en --engine nano --json` for all speakers, accents and preview URLs. For other supported languages use a Supertonic style and its language code. Existing recordings remain available through `status` and `download`.
+For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. For English, choose a `nano:` voice such as `nano:bf_emma`. Run `ttsbuddy voices --language en --engine nano --json` for all speakers, accents and preview URLs. For other languages, `speak --language it` selects the live language default when no voice is configured. Discover it with `ttsbuddy voices --language it --recommended --json`. Languages with an active Phonon model advertise `phonon:default`. A named Supertonic style, such as `--voice st_f2 --language it`, continues to select that speaker where the catalog lists it. Existing recordings remain available through `status` and `download`.
 
 ## Commands
 

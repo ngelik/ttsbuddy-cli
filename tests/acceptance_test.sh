@@ -274,7 +274,9 @@ case "$deployed_voice" in
     st_m1) english_engine=supertonic; english_count=10; alternate_voice=st_m2 ;;
     *) echo "❌ Unrecognized deployed English recommendation."; exit 1 ;;
 esac
-deployed_count=$((300 + english_count))
+tb voices --all --engine phonon --json >"$TB_OUT/deployed-phonon.json"
+phonon_count=$(jq -er 'map(select(.id == "phonon:default" and .engine == "phonon" and .language_code != "en")) | length' "$TB_OUT/deployed-phonon.json")
+deployed_count=$((300 + english_count + phonon_count))
 echo "  Deployed English engine: $english_engine"
 tb config set key "$TTSBUDDY_API_KEY" >/dev/null 2>&1
 tb config set voice "$deployed_voice" >/dev/null 2>&1
@@ -431,10 +433,11 @@ fi
 
 if tb voices --all --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr" &&
     [ ! -s "$TB_OUT/_stderr" ] &&
-    jq -e --arg engine "$english_engine" --arg id "$deployed_voice" --argjson expected "$english_count" '
+    jq -e --arg engine "$english_engine" --arg id "$deployed_voice" --argjson expected "$english_count" --argjson phonon "$phonon_count" '
         ([.[] | select(.language_code == "en")] | length == $expected and all(.[]; .engine == $engine))
         and any(.[]; .id == $id and .language_code == "en")
-        and ([.[] | select(.language_code != "en")] | length == 300 and all(.[]; .engine == "supertonic"))
+        and ([.[] | select(.engine == "supertonic" and .language_code != "en")] | length == 300)
+        and ([.[] | select(.engine == "phonon")] | length == $phonon and all(.[]; .id == "phonon:default" and .language_code != "en") and (map(.language_code) | unique | length) == $phonon)
         and any(.[]; .id == "st_m1" and .name == "Louis" and .language_code == "fr")
     ' "$TB_OUT/_stdout" >/dev/null 2>&1; then
     pass "C.4 voices --all --json (verified deployed catalog)"

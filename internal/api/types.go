@@ -69,6 +69,7 @@ type Progress struct {
 
 // AudioInfo contains audio file metadata. All fields except Format may be absent.
 type AudioInfo struct {
+	RenderLanguage  string   `json:"render_language,omitempty"`
 	EffectiveEngine string   `json:"effective_engine,omitempty"`
 	NativeVoice     string   `json:"native_voice,omitempty"`
 	ModelRevision   string   `json:"model_revision,omitempty"`

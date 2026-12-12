@@ -23,7 +23,9 @@ func TestHelperProcess(t *testing.T) {
 		return
 	}
 	if os.Getenv("TTSBUDDY_TTS_API_BASE_URL") == "" {
-		liveEnglishMode = func(context.Context, string) (api.EnglishMode, error) { return api.EnglishNano, nil }
+		liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
+			return &api.HostedCatalog{English: api.EnglishNano, LanguageDefaults: map[string]api.Voice{}}, nil
+		}
 	}
 	// Find the "--" separator, everything after is CLI args
 	args := os.Args
