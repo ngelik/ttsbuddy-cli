@@ -21,7 +21,6 @@ Set the global TTS provider and voice in the Hermes profile's `config.yaml`:
 ```yaml
 tts:
   provider: ttsbuddy
-  voice: nano:af_heart
   speed: 1.0
 ```
 
@@ -38,7 +37,15 @@ plugins:
         poll_timeout_seconds: 600
 ```
 
-`cli_path` defaults to `ttsbuddy`. `cli_config_dir` is optional. Use a Nano-capable CLI for English. Its 28 English voices use IDs such as `nano:af_heart` and `nano:bf_emma`. For another supported language, set its language code and use a Supertonic ID such as `st_m1` for French. `poll_timeout_seconds` must be between 30 and 1800. The voice picker reads the CLI's curated offline catalog; voice IDs select the engine, so there is no separate model setting.
+`cli_path` defaults to `ttsbuddy`. `cli_config_dir` is optional. Leave
+`tts.voice` unset by default; to pin a voice, select an ID from the Hermes voice
+picker. The picker reads the CLI's bundled offline catalog and filters it to
+the plugin's supported voice IDs and language codes. It does not fetch the live
+catalog, and it excludes Norwegian and newly introduced per-language default
+IDs. Confirm the selected ID and language pair in the picker before configuring
+them. For French, `st_m1` is supported when paired with `language: fr`. The CLI
+live catalog can be inspected separately with `ttsbuddy voices`; the plugin may
+not accept every live entry. `poll_timeout_seconds` must be between 30 and 1800.
 
 Choose one credential route for the active profile:
 
@@ -65,11 +72,21 @@ Account deletion is available only from the local Hermes terminal through the re
 
 All deletion stages require an existing, absolute `cli_config_dir` explicitly selected in the active Hermes profile. The same CLI config directory must be selected for `start`, `confirm`, `status`, and `cancel`, because the TTS Buddy CLI owns the protected continuation and recovery state there. The plugin does not open CLI credential or recovery files. A configured speech `api_key` does not authorize deletion and is never passed to these commands; account deletion uses the selected CLI profile even when the speech secret is also configured. The plugin checks for CLI 0.16.0 before running a deletion stage; older versions continue to support speech.
 
-```text
-hermes ttsbuddy account delete start --email <existing-account-email>
-hermes ttsbuddy account delete confirm --challenge-id <id> --confirm-email <exact-email> --yes
-hermes ttsbuddy account delete status --challenge-id <id>
-hermes ttsbuddy account delete cancel --challenge-id <id>
+```bash
+ACCOUNT_EMAIL="${ACCOUNT_EMAIL:?Set ACCOUNT_EMAIL to the existing account email}"
+hermes ttsbuddy account delete start --email "$ACCOUNT_EMAIL"
+# After start, set the challenge ID from its response.
+CHALLENGE_ID="${CHALLENGE_ID:?Set CHALLENGE_ID to the returned challenge ID}"
+hermes ttsbuddy account delete confirm --challenge-id "$CHALLENGE_ID" --confirm-email "$ACCOUNT_EMAIL" --yes
+hermes ttsbuddy account delete status --challenge-id "$CHALLENGE_ID"
+```
+
+If abandoning before confirmation, cancel the challenge instead of running
+`confirm`:
+
+```bash
+CHALLENGE_ID="${CHALLENGE_ID:?Set CHALLENGE_ID to the returned challenge ID}"
+hermes ttsbuddy account delete cancel --challenge-id "$CHALLENGE_ID"
 ```
 
 `confirm` requires both the exact prepared email and explicit `--yes`. In a terminal, the plugin prompts for the six-digit email code without echoing it; press Enter only when reusing proof already retained by the CLI. Alternatively, pass `--code-stdin` and provide at most eight bytes of protected input. The code is forwarded only through the child CLI's stdin and is never placed in arguments or receipts. `status` reads stdin only when its own `--code-stdin` flag is explicitly supplied; it delegates verification and GET-only status recovery to the CLI and never submits deletion. An empty code input lets the CLI decide whether verified proof is already retained.

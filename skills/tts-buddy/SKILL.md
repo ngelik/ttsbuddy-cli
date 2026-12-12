@@ -200,9 +200,10 @@ synthesis or account authentication.
 The website preview is a separate browser workflow.
 
 For a user asking to narrate their own content, use real authenticated mode.
-If intentionally testing the CLI demo, follow the current demo guide.
-Its short public credential, `ttsb_demo_cli`, belongs in the explicit `--key`
-flag with the demo endpoint, not in `TTSBUDDY_API_KEY`. The fixed recordings use `st_m1/en` at 1.0×.
+For the fixed recordings, follow the [CLI demo guide](https://www.ttsbuddy.com/cli).
+Read the recorded voice ID from the sample’s status and use it with
+`--language en --speed 1`. Pass the public demo credential, `ttsb_demo_cli`,
+through the explicit `--key` flag on the demo endpoint.
 
 ## 2. Prepare the CLI and execution context
 
@@ -266,7 +267,10 @@ After authentication:
 "$TTSBUDDY_BIN" doctor --online --json
 ```
 
-Doctor is read-only. It does not send verification emails or generate audio.
+Online doctor verifies a stored CLI session or Auth.md agent token and its API
+entitlement. With a permanent API key, it checks the key’s format locally and
+contacts the public voice catalog. A healthy result in that mode establishes
+connectivity. Doctor sends no verification email and generates no audio.
 
 Do not enable a custom API host just to silence a connection error. A custom
 credentialed endpoint must be explicitly trusted with the bearer credential.
@@ -313,8 +317,10 @@ Use the orchestrator’s secret mechanism to supply `TTSBUDDY_API_KEY`.
 Do not place a real key in example commands, shared transcripts, source files,
 or logs.
 
-API keys are created through the account dashboard. Do not invent a key,
-registration endpoint, or unattended signup bypass.
+Create permanent API keys in Dashboard → Settings → API Keys. Subscription-backed
+requests require API access and sufficient quota. The CLI checks the format of
+keys supplied through the environment or config. Use `auth status --json` only
+to inspect a stored CLI session.
 
 ### Auth.md agent access
 
@@ -325,9 +331,10 @@ CLI does not register agents or run a background refresh process. Credential
 precedence remains `--key` > `TTSBUDDY_API_KEY` > an active stored `ttsc_` CLI
 session > the persisted API key, so use `--key` or the environment for an agent
 canary when a CLI session may also be stored. Tokens last up to one hour and
-can be renewed through Auth.md within the seven-day authorization period.
-If a token is expired or revoked, follow the Auth.md renewal guidance rather
-than running CLI email or browser login. `ttsbuddy auth logout` revokes only a
+can be renewed using the identity assertion while the seven-day owner
+authorization is active. Revoking an individual token still permits renewal.
+After the authorization expires or the owner disconnects it, obtain fresh
+owner approval before continuing. `ttsbuddy auth logout` revokes only a
 stored `ttsc_` CLI session. Disconnect an agent authorization through Auth.md
 or the account management operation documented there.
 
@@ -539,12 +546,34 @@ Inspect the returned voice’s:
 - `max_speed`
 - `recommended_speed`
 
-Choose a matching returned voice and a speed within its advertised range.
+Choose a matching returned voice and a speed within both its advertised range
+and the CLI’s accepted range of 0.5× through 1.5×.
 Missing metadata means unknown, not unsupported or unlimited. If filtering
 returns no voices, broaden the filter or consult the catalog; do not invent
 an ID.
 
-Use the English IDs returned by live discovery. A complete pre-cutover inventory reports ten Supertonic styles. After activation it reports 28 canonical Nano speakers, including British Emma as `nano:bf_emma`. A paused or unavailable catalog stops new English requests. For other languages, select the deployed default with `ttsbuddy voices --language it --recommended --json`. A language with an enabled Phonon checkpoint lists `phonon:default`. An explicitly selected named Supertonic style stays on Supertonic.
+To reuse the recommended English voice and its speed in the commands below,
+capture the filtered result once. This example uses `jq`. Continue only when
+both values are present.
+
+```sh
+LANGUAGE=en
+CHOICE="$("$TTSBUDDY_BIN" voices --language "$LANGUAGE" --recommended --json)"
+VOICE_ID="$(printf '%s' "$CHOICE" | jq -er '.[0].id // empty')"
+SPEED="$(printf '%s' "$CHOICE" | jq -er '.[0].recommended_speed // empty')"
+```
+
+To select another language, change `LANGUAGE` and repeat discovery with the
+same CLI binary. For example, set `LANGUAGE=no` for Norwegian. Use the
+returned ID and recommended speed with the matching `--language` flag.
+
+The [hosted voice catalog](https://www.ttsbuddy.com/api/v1/voices) lists
+language-specific defaults under `language_defaults`. When the user wants that
+default, look up the requested language in this map. If the installed CLI
+lists the entry’s ID for that language, use it. If the service lists the
+default but the CLI does not, use the REST request in section 9 with the
+entry’s `id` and `recommended_speed`.
+
 Set voice, language, and speed explicitly when reproducibility matters.
 `speak` resolves flags, environment, local configuration, then built-in defaults
 (the deployed English default, speed `1.2`). `web` sends voice, language, and speed only when
@@ -552,7 +581,7 @@ their flags are explicit; otherwise the backend uses account preferences.
 Local voice/language/speed configuration and environment variables do not
 override those omitted `web` options.
 
-After activation the English default is `nano:af_heart`. Choose a current English speaker when a saved style has retired.
+If a saved voice is unavailable, repeat discovery for the requested language.
 
 ## 5. Prepare narration input
 
@@ -576,8 +605,8 @@ Use file input or protected stdin for private or lengthy content rather than
 placing the narration in process arguments.
 
 Markdown files ending in `.md` or `.markdown` receive deterministic narration
-cleanup. Formatting syntax, image references, link URLs, and fenced code
-blocks are removed while readable text is retained.
+cleanup. It strips common formatting, image references, link URLs, and code
+blocks delimited by triple backticks. Link labels and inline code text remain.
 
 Use `--raw` if literal Markdown should be spoken. Inline text and stdin do not
 receive that automatic Markdown-file preprocessing.
@@ -591,9 +620,13 @@ locally and submits narration content and webpage metadata. It sends
 `translate: "auto"`; the backend decides whether translation is
 needed from the source and target language. There is no CLI translation toggle.
 
-Agent TTS accepts up to 500,000 UTF-16 code units per synthesis request; most
-common characters count as one, while many emoji count as two. This is the
-request-size limit, not a billing change. Split larger input at meaningful
+For files and stdin, the CLI reads at most 2 MiB plus 1 KiB before Markdown
+cleanup. For webpages, it reads up to 6 MiB of HTML before extraction.
+The CLI checks the trimmed text after preparation against a 500,000 UTF-16
+code-unit limit. The standard subscription REST endpoint applies the same
+limit to trimmed source text. Hosted synthesis accepts up to 100,000 Unicode code points of
+prepared narration per recording. For example, a single 😀 counts as two UTF-16
+code units and one Unicode code point. Split larger input at meaningful
 boundaries, assign each chunk its own request identity, and preserve playback
 order. Other interfaces have their own limits; consult their live documentation.
 
@@ -622,15 +655,6 @@ Create the output parent directory first.
   --json
 ```
 
-For current catalog voices, pass `--language` explicitly to select the
-spoken language:
-
-```sh
-"$TTSBUDDY_BIN" speak --file "$INPUT_FILE" \
-  --voice nano:af_heart --language en --speed 1.2 \
-  --idempotency-key "$REQUEST_KEY" --output "$OUTPUT_FILE" --json
-```
-
 For a public webpage:
 
 ```sh
@@ -642,15 +666,6 @@ For a public webpage:
   --idempotency-key "$REQUEST_KEY" \
   --output "$OUTPUT_FILE" \
   --json
-```
-
-For current catalog voices, pass `--language` explicitly to select the
-spoken language:
-
-```sh
-"$TTSBUDDY_BIN" web "$PUBLIC_URL" \
-  --voice nano:af_heart --language en --speed 1.2 \
-  --idempotency-key "$REQUEST_KEY" --output "$OUTPUT_FILE" --json
 ```
 
 Parse stdout as JSON and inspect the process exit status. Preserve structured
@@ -698,7 +713,11 @@ Once a job ID is known, prefer job recovery:
 ```
 
 `download` polls when necessary and never submits another synthesis request.
-Use it after interrupted polling or file transfer.
+Use it after interrupted polling or file transfer. For file or inline-text
+`speak` commands without an explicit idempotency key, JSON, or `--no-download`,
+the CLI can submit a fresh job when the completed recording’s download returns
+a retryable HTTP status. Use the explicit key and JSON workflow in section 6
+when a second synthesis must be avoided.
 
 For automatic recovery, read these fields when present:
 
@@ -727,7 +746,7 @@ account changes, or other new external actions.
 | Condition | Next step |
 |---|---|
 | Job ID known; polling or transfer interrupted | Inspect or download that same job |
-| Submission outcome ambiguous; no job ID | Retry identical input/options with the original idempotency key |
+| Submission outcome ambiguous; no job ID | The CLI already performs up to three internal retries for network failures and HTTP 429/500/502. Do not add another retry based only on `retryable`; follow an explicit recovery action for a permitted transport retry. For an `INTERNAL_ERROR` or explicit stop instruction, contact support if no job ID is available. |
 | Original stdin no longer available | Recover the input before retrying; do not invent replacement text |
 | Session expired or revoked | Reauthenticate; then recover the known job |
 | Invalid email code | Follow retry guidance for the same challenge |
@@ -749,16 +768,17 @@ established, stop rather than reuse the original key with a newly fetched page.
 For workflows that need reproducible content retries, save extracted text first
 and submit it with `speak --file`.
 
-Respect returned retry timing. If a transient error provides no timing, use a
-small bounded backoff, such as three attempts, within the task’s deadline.
-Do not automatically retry authentication, quota, validation, or human-handoff
-failures as if they were transient network errors.
-
-TTS submission already performs up to three retries for transport failures
-and HTTP 429/500/502, with bounded backoff. Server delays above its 30-second
-automatic limit are returned to the caller instead of retried early. Explicit
-server guidance can rotate an idempotency key; retain the effective key from
-recovery output. Avoid stacking unbounded outer retry loops.
+Respect returned retry timing. The CLI performs up to three internal retries
+for network failures and HTTP 429/500/502, with bounded backoff; delays beyond
+its 30-second automatic limit are returned to the caller, and explicit server
+guidance can rotate an idempotency key. Retain the effective key from recovery
+output. These built-in attempts do not make an additional wrapper retry safe:
+follow explicit recovery actions for permitted transport retries, and do not
+resubmit based only on `retryable`. An `INTERNAL_ERROR` or explicit stop
+instruction can leave the outcome unknown; if no job ID is available, stop and
+contact support with any request ID provided. Do not automatically retry
+authentication, quota, validation, or human-handoff failures as transient
+network errors.
 
 Exit codes are `0` for command success, `1` for runtime/API failures, `2` for
 usage/input errors, and `130` for handled interruption. Read the payload too:
@@ -809,18 +829,17 @@ Content-Type: application/json
 Idempotency-Key: <stable key for this logical request>
 ```
 
-Example request body:
+Build the JSON request body with the selected values from section 4:
 
-```json
-{
-  "text": "Original text to narrate",
-  "voice": "nano:af_heart",
-  "language": "en",
-  "speed": 1
-}
+```sh
+jq -n --arg text "Original text to narrate" --arg voice "$VOICE_ID" \
+  --arg language "$LANGUAGE" --argjson speed "$SPEED" \
+  '{text: $text, voice: $voice, language: $language, speed: $speed}'
 ```
 
-Select valid options from discovery before using the example.
+Subscription credentials support direct text and webpage requests. A prepaid
+access pass supports direct text only, up to 100,000 UTF-16 code units per
+request and the pass’s remaining allowance.
 
 A `200` completion can include `audio_url`; a `202` means processing continues.
 Poll the returned job ID until terminal state. Respect polling/rate-limit

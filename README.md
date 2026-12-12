@@ -2,7 +2,7 @@
 
 Convert text, Markdown files, and webpages to MP3 with the [TTS Buddy](https://www.ttsbuddy.com) API. Use it interactively, in shell scripts, or with AI agents.
 
-- Discover English Nano speakers, language-specific Phonon defaults, and named Supertonic voices in the live catalog.
+- Discover currently available voices for each supported language in the live catalog.
 - Read inline text, files, or stdin; extract readable articles from webpages.
 - Save audio locally, return JSON, and recover existing jobs without submitting them again.
 - Sign in through a browser or email, or use credentials for automation.
@@ -64,6 +64,11 @@ cat notes.txt | ttsbuddy speak - --output notes.mp3
 ttsbuddy voices --language fr --recommended --json
 ttsbuddy speak "Bonjour" --voice st_m1 --language fr --speed 0.9 --output bonjour.mp3
 
+# Discover a current English voice ID, then narrate with it
+VOICE_ID="$(ttsbuddy voices --language en --recommended --json | jq -er '.[0].id // empty')"
+: "${VOICE_ID:?No recommended English voice was returned}"
+ttsbuddy speak "Hello" --voice "$VOICE_ID" --language en --output hello-en.mp3
+
 # Narrate a webpage using your account's voice, language, and speed preferences
 ttsbuddy web https://www.ttsbuddy.com/docs/ --output guide.mp3
 
@@ -71,21 +76,22 @@ ttsbuddy web https://www.ttsbuddy.com/docs/ --output guide.mp3
 ttsbuddy speak "Build complete" --output result.mp3 --json
 
 # Check or download an existing job without generating new audio
-ttsbuddy status <job_id> --watch --json
-ttsbuddy download <job_id> --output recovered.mp3 --json
+JOB_ID="${JOB_ID:?Set JOB_ID to the returned job ID}"
+ttsbuddy status "$JOB_ID" --watch --json
+ttsbuddy download "$JOB_ID" --output recovered.mp3 --json
 ```
 
-For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. For English, choose a `nano:` voice such as `nano:bf_emma`. Run `ttsbuddy voices --language en --engine nano --json` for all speakers, accents and preview URLs. For other languages, `speak --language it` selects the live language default when no voice is configured. Discover it with `ttsbuddy voices --language it --recommended --json`. Languages with an active Phonon model advertise `phonon:default`. A named Supertonic style, such as `--voice st_f2 --language it`, continues to select that speaker where the catalog lists it. Existing recordings remain available through `status` and `download`.
+For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. Voice IDs and availability can change, so discover a recommendation for the requested language, for example with `ttsbuddy voices --language fr --recommended --json`; use `--all` to inspect the full live catalog or `--offline` to inspect the bundled inventory. The English example uses `jq` to select the returned ID. Pass the selected ID and matching language to `speak` or `web` when you need reproducible settings. Existing recordings remain available through `status` and `download`.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
 | `speak` | Convert text, a file, or stdin to speech |
-| `web <url>` | Extract and narrate a readable webpage |
+| `web URL` | Extract and narrate a readable webpage |
 | `voices` | Browse deployed voices, or use `--offline` for the bundled inventory |
 | `status [job_id]` | Inspect a job; omit the ID to use the last local job |
-| `download <job_id>` | Save audio from an existing job, polling if needed |
+| `download JOB_ID` | Save audio from an existing job, polling if needed |
 | `auth` | Sign in, inspect the stored CLI session, or log out |
 | `account delete` | Prepare, confirm, inspect or cancel permanent account deletion |
 | `billing` | Inspect agent billing and explicitly execute an authorized upgrade |
@@ -94,7 +100,7 @@ For `speak` and `web`, `--json` alone returns the API response without downloadi
 | `completion` | Generate shell completions |
 | `version` | Show the installed version |
 
-Run `ttsbuddy <command> --help` for flags and usage. Use `--json` for structured output. Configuration defaults to `~/.ttsbuddy`; `--config-dir` or `TTSBUDDY_CONFIG_DIR` selects an isolated directory.
+Run `ttsbuddy speak --help`, `ttsbuddy voices --help`, or another command's `--help` flag for usage. Use `--json` for structured output. Configuration defaults to `~/.ttsbuddy`; `--config-dir` or `TTSBUDDY_CONFIG_DIR` selects an isolated directory.
 
 ## AI agents and billing
 
@@ -118,13 +124,20 @@ cloud files, credentials, and identity. Local downloads remain. `auth logout`
 only signs out a CLI session; `auth delete` is not a command.
 
 ```bash
-ttsbuddy account delete start --email you@example.com --json
+ACCOUNT_EMAIL="${ACCOUNT_EMAIL:?Set ACCOUNT_EMAIL to the existing account email}"
+ttsbuddy account delete start --email "$ACCOUNT_EMAIL" --json
 # Securely supply the fresh six-digit email code through stdin, followed by EOF.
-ttsbuddy account delete confirm --challenge-id <id> \
-  --confirm-email you@example.com --code-stdin --yes --json
-ttsbuddy account delete status --challenge-id <id> --json
-# Before submission only:
-ttsbuddy account delete cancel --challenge-id <id> --json
+CHALLENGE_ID="${CHALLENGE_ID:?Set CHALLENGE_ID to the ID returned by start}"
+ttsbuddy account delete confirm --challenge-id "$CHALLENGE_ID" \
+  --confirm-email "$ACCOUNT_EMAIL" --code-stdin --yes --json
+ttsbuddy account delete status --challenge-id "$CHALLENGE_ID" --json
+```
+
+Before confirming, abandon an unused challenge with:
+
+```bash
+CHALLENGE_ID="${CHALLENGE_ID:?Set CHALLENGE_ID to the returned challenge ID}"
+ttsbuddy account delete cancel --challenge-id "$CHALLENGE_ID" --json
 ```
 
 Fresh email verification, the exact prepared email, and `--yes` are required;
@@ -159,5 +172,3 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and contribution guidance, and 
 ## License
 
 [MIT](LICENSE)
-
-For the currently deployed English catalog, run `ttsbuddy voices --all --language en`. The `voices --offline` command lists the bundled Nano inventory. English submissions verify live discovery. A complete pre-cutover catalog uses its native Supertonic IDs, activation selects Nano, and a paused or unavailable English catalog stops new English requests. Existing job IDs remain accessible through `status` and `download`.
