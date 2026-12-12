@@ -2,7 +2,7 @@
 
 Convert text, Markdown files, and webpages to MP3 with the [TTS Buddy](https://www.ttsbuddy.com) API. Use it interactively, in shell scripts, or with AI agents.
 
-- Discover English speakers, named voices, and supported language choices in the live catalog.
+- Discover currently available voices for each supported language in the live catalog.
 - Read inline text, files, or stdin; extract readable articles from webpages.
 - Save audio locally, return JSON, and recover existing jobs without submitting them again.
 - Sign in through a browser or email, or use credentials for automation.
@@ -21,22 +21,25 @@ brew install ngelik/tap/ttsbuddy
 brew upgrade ngelik/tap/ttsbuddy
 ```
 
-**Go** — install or update:
+**Binaries** — download the [latest release](https://github.com/ngelik/ttsbuddy-cli/releases/latest) for macOS or Linux (Apple Silicon/ARM64 or x86-64), then put `ttsbuddy` on your `PATH`. Releases include checksums, signed checksum bundles, SBOMs, and GitHub provenance attestations.
+
+**Go source build (pinned fallback)** — prefer Homebrew or an official release binary. If you need to install from Go source, pin both versions to the same release. The linker value omits the leading `v` so the CLI sends the compatible version in its live-catalog User-Agent:
 
 ```bash
-go install github.com/ngelik/ttsbuddy-cli/cmd/ttsbuddy@latest
+go install -ldflags='-X github.com/ngelik/ttsbuddy-cli/cmd.Version=0.19.0' github.com/ngelik/ttsbuddy-cli/cmd/ttsbuddy@v0.19.0
 ```
 
-Add your `GOBIN` directory (by default, `$(go env GOPATH)/bin`) to `PATH` if needed.
-
-**Binaries** — download the [latest release](https://github.com/ngelik/ttsbuddy-cli/releases/latest) for macOS or Linux (Apple Silicon/ARM64 or x86-64), then put `ttsbuddy` on your `PATH`. Releases include checksums, signed checksum bundles, SBOMs, and GitHub provenance attestations.
+Keep the linker version (`0.19.0`) and module version (`v0.19.0`) in sync. For this release, `go install ...@latest` embeds `v0.19.0` in the CLI version and live voice discovery returns `CATALOG_UNAVAILABLE`. Add your `GOBIN` directory (by default, `$(go env GOPATH)/bin`) to `PATH` if needed.
 
 Check the version and which installation your shell uses:
 
 ```bash
 ttsbuddy version
 type -a ttsbuddy
+ttsbuddy voices --language en --recommended --json
 ```
+
+The `voices` command is a live-catalog smoke check: it should return one English voice record and does not submit synthesis or use plan quota. If it returns `CATALOG_UNAVAILABLE`, check network access and the installed version; Go installs should use the pinned command above.
 
 ## Quick start
 
@@ -61,8 +64,14 @@ ttsbuddy speak --file article.md --output article.mp3
 cat notes.txt | ttsbuddy speak - --output notes.mp3
 
 # Find a French voice, then narrate French text
-ttsbuddy voices --language fr --json
-ttsbuddy speak "Bonjour" --voice voice:fr-fr-arnaud --language fr --speed 0.9 --output bonjour.mp3
+FRENCH_VOICE_ID="$(ttsbuddy voices --language fr --recommended --json | jq -er '.[0].id // empty')"
+: "${FRENCH_VOICE_ID:?No recommended French voice was returned}"
+ttsbuddy speak "Bonjour" --voice "$FRENCH_VOICE_ID" --language fr --speed 0.9 --output bonjour.mp3
+
+# Discover a current English voice ID, then narrate with it
+VOICE_ID="$(ttsbuddy voices --language en --recommended --json | jq -er '.[0].id // empty')"
+: "${VOICE_ID:?No recommended English voice was returned}"
+ttsbuddy speak "Hello" --voice "$VOICE_ID" --language en --output hello-en.mp3
 
 # Narrate a webpage using your account's voice, language, and speed preferences
 ttsbuddy web https://www.ttsbuddy.com/docs/ --output guide.mp3
@@ -71,21 +80,22 @@ ttsbuddy web https://www.ttsbuddy.com/docs/ --output guide.mp3
 ttsbuddy speak "Build complete" --output result.mp3 --json
 
 # Check or download an existing job without generating new audio
-ttsbuddy status <job_id> --watch --json
-ttsbuddy download <job_id> --output recovered.mp3 --json
+JOB_ID="${JOB_ID:?Set JOB_ID to the returned job ID}"
+ttsbuddy status "$JOB_ID" --watch --json
+ttsbuddy download "$JOB_ID" --output recovered.mp3 --json
 ```
 
-For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. For English, choose a `nano:` voice such as `nano:bf_emma`. Run `ttsbuddy voices --language en --engine nano --json` for speakers, accents, and preview URLs. Run `ttsbuddy voices --language it --json` to see the six Italian speakers; Spanish discovery also distinguishes Spain (`es-ES`) from Mexico (`es-MX`). If you omit `--voice`, the service resolves the current language preference. Existing recordings remain available through `status` and `download`.
+For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. Voice availability is versioned. Discover a recommendation with the same installed CLI you will use to synthesize, for example `ttsbuddy voices --language fr --recommended --json`; use `--all` to inspect its full live catalog or `--offline` to inspect the bundled inventory. The English and French examples use `jq` to select the returned ID. Pass that ID with its matching language when you need reproducible settings. If a language query returns no voice, do not substitute an ID copied from another CLI/catalog version. Existing recordings remain available through `status` and `download`.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
 | `speak` | Convert text, a file, or stdin to speech |
-| `web <url>` | Extract and narrate a readable webpage |
+| `web URL` | Extract and narrate a readable webpage |
 | `voices` | Browse deployed voices, or use `--offline` for the bundled inventory |
 | `status [job_id]` | Inspect a job; omit the ID to use the last local job |
-| `download <job_id>` | Save audio from an existing job, polling if needed |
+| `download JOB_ID` | Save audio from an existing job, polling if needed |
 | `auth` | Sign in, inspect the stored CLI session, or log out |
 | `account delete` | Prepare, confirm, inspect or cancel permanent account deletion |
 | `billing` | Inspect agent billing and explicitly execute an authorized upgrade |
@@ -94,7 +104,7 @@ For `speak` and `web`, `--json` alone returns the API response without downloadi
 | `completion` | Generate shell completions |
 | `version` | Show the installed version |
 
-Run `ttsbuddy <command> --help` for flags and usage. Use `--json` for structured output. Configuration defaults to `~/.ttsbuddy`; `--config-dir` or `TTSBUDDY_CONFIG_DIR` selects an isolated directory.
+Run `ttsbuddy speak --help`, `ttsbuddy voices --help`, or another command's `--help` flag for usage. Use `--json` for structured output. Configuration defaults to `~/.ttsbuddy`; `--config-dir` or `TTSBUDDY_CONFIG_DIR` selects an isolated directory.
 
 ## AI agents and billing
 
@@ -118,13 +128,20 @@ cloud files, credentials, and identity. Local downloads remain. `auth logout`
 only signs out a CLI session; `auth delete` is not a command.
 
 ```bash
-ttsbuddy account delete start --email you@example.com --json
+ACCOUNT_EMAIL="${ACCOUNT_EMAIL:?Set ACCOUNT_EMAIL to the existing account email}"
+ttsbuddy account delete start --email "$ACCOUNT_EMAIL" --json
 # Securely supply the fresh six-digit email code through stdin, followed by EOF.
-ttsbuddy account delete confirm --challenge-id <id> \
-  --confirm-email you@example.com --code-stdin --yes --json
-ttsbuddy account delete status --challenge-id <id> --json
-# Before submission only:
-ttsbuddy account delete cancel --challenge-id <id> --json
+CHALLENGE_ID="${CHALLENGE_ID:?Set CHALLENGE_ID to the ID returned by start}"
+ttsbuddy account delete confirm --challenge-id "$CHALLENGE_ID" \
+  --confirm-email "$ACCOUNT_EMAIL" --code-stdin --yes --json
+ttsbuddy account delete status --challenge-id "$CHALLENGE_ID" --json
+```
+
+Before confirming, abandon an unused challenge with:
+
+```bash
+CHALLENGE_ID="${CHALLENGE_ID:?Set CHALLENGE_ID to the returned challenge ID}"
+ttsbuddy account delete cancel --challenge-id "$CHALLENGE_ID" --json
 ```
 
 Fresh email verification, the exact prepared email, and `--yes` are required;
@@ -159,5 +176,3 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and contribution guidance, and 
 ## License
 
 [MIT](LICENSE)
-
-For the currently deployed English catalog, run `ttsbuddy voices --all --language en`. The `voices --offline` command lists the bundled English inventory. English submissions verify live discovery, and an unavailable catalog stops new English requests. Existing job IDs remain accessible through `status` and `download`.
