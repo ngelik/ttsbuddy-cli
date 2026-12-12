@@ -41,11 +41,11 @@ plugins:
 `tts.voice` unset by default; to pin a voice, select an ID from the Hermes voice
 picker. The picker reads the CLI's bundled offline catalog and filters it to
 the plugin's supported voice IDs and language codes. It does not fetch the live
-catalog, and it excludes Norwegian and newly introduced per-language default
-IDs. Confirm the selected ID and language pair in the picker before configuring
-them. For French, `st_m1` is supported when paired with `language: fr`. The CLI
-live catalog can be inspected separately with `ttsbuddy voices`; the plugin may
-not accept every live entry. `poll_timeout_seconds` must be between 30 and 1800.
+catalog, so its choices can differ from the versioned catalog used by the
+installed CLI. Confirm the exact voice and language pair in the Hermes picker;
+do not copy a CLI discovery result into `tts.voice` unless the picker also
+offers that pair. `ttsbuddy voices` reports CLI choices, not Hermes picker
+eligibility. `poll_timeout_seconds` must be between 30 and 1800.
 
 Choose one credential route for the active profile:
 

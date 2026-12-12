@@ -16,14 +16,13 @@ func TestVoicesCurated(t *testing.T) {
 	assertContains(t, r.Stdout, "nano:bf_emma", "stdout")
 }
 
-func TestVoicesCuratedShowsSupertonicNativeNames(t *testing.T) {
+func TestVoicesCuratedShowsLocalizedStyleNames(t *testing.T) {
 	r := runCLI(t, nil, "voices", "--offline")
 	assertExitCode(t, r, 0)
 	assertContains(t, r.Stdout, "st_f1", "stdout")
-	assertContains(t, r.Stdout, "Camille", "stdout")
+	assertContains(t, r.Stdout, "Eliška", "stdout")
+	assertContains(t, r.Stdout, "Софія", "stdout")
 	assertContains(t, r.Stdout, "Liam", "stdout")
-	assertContains(t, r.Stdout, "Louis", "stdout")
-	assertContains(t, r.Stdout, "민준", "stdout")
 	assertNotContains(t, r.Stdout, "\tF1\t", "stdout")
 	assertNotContains(t, r.Stdout, "\tM1\t", "stdout")
 }
@@ -51,17 +50,17 @@ func TestVoicesAllUnavailableDoesNotGuessTheEnglishCatalog(t *testing.T) {
 }
 
 func TestVoicesFilterByLanguageAndEngine(t *testing.T) {
-	r := runCLI(t, nil, "voices", "--offline", "--language", "fr", "--engine", "supertonic", "--json")
+	r := runCLI(t, nil, "voices", "--offline", "--language", "uk", "--engine", "hosted", "--json")
 	assertExitCode(t, r, 0)
 	var voices []api.Voice
 	if err := json.Unmarshal([]byte(r.Stdout), &voices); err != nil {
 		t.Fatalf("decode filtered voices: %v", err)
 	}
 	if len(voices) != 10 {
-		t.Fatalf("French Supertonic filter returned %d voices, want 10", len(voices))
+		t.Fatalf("Ukrainian hosted filter returned %d voices, want 10", len(voices))
 	}
 	for _, voice := range voices {
-		if voice.LanguageCode != "fr" || voice.Engine != "supertonic" {
+		if voice.LanguageCode != "uk" || voice.Engine != "hosted" {
 			t.Fatalf("unexpected filtered voice: %+v", voice)
 		}
 	}
@@ -101,7 +100,7 @@ func TestVoicesUnsupportedFilterReturnsEmptyArray(t *testing.T) {
 
 func TestVoicesAllRejectsPartialResponse(t *testing.T) {
 	srv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[{"code":"st_m1","engine":"supertonic","language_code":"en","supported_language_codes":["en","fr"]}]`))
+		_, _ = w.Write([]byte(`[{"code":"st_m1","engine":"hosted","language_code":"en","supported_language_codes":["en","fr"]}]`))
 	}))
 	r := runCLI(t, []string{"TTSBUDDY_TTS_API_BASE_URL=" + srv}, "voices", "--all", "--json")
 	assertExitCode(t, r, 1)

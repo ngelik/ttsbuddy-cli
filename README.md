@@ -61,8 +61,9 @@ ttsbuddy speak --file article.md --output article.mp3
 cat notes.txt | ttsbuddy speak - --output notes.mp3
 
 # Find a French voice, then narrate French text
-ttsbuddy voices --language fr --recommended --json
-ttsbuddy speak "Bonjour" --voice st_m1 --language fr --speed 0.9 --output bonjour.mp3
+FRENCH_VOICE_ID="$(ttsbuddy voices --language fr --recommended --json | jq -er '.[0].id // empty')"
+: "${FRENCH_VOICE_ID:?No recommended French voice was returned}"
+ttsbuddy speak "Bonjour" --voice "$FRENCH_VOICE_ID" --language fr --speed 0.9 --output bonjour.mp3
 
 # Discover a current English voice ID, then narrate with it
 VOICE_ID="$(ttsbuddy voices --language en --recommended --json | jq -er '.[0].id // empty')"
@@ -81,7 +82,7 @@ ttsbuddy status "$JOB_ID" --watch --json
 ttsbuddy download "$JOB_ID" --output recovered.mp3 --json
 ```
 
-For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. Voice IDs and availability can change, so discover a recommendation for the requested language, for example with `ttsbuddy voices --language fr --recommended --json`; use `--all` to inspect the full live catalog or `--offline` to inspect the bundled inventory. The English example uses `jq` to select the returned ID. Pass the selected ID and matching language to `speak` or `web` when you need reproducible settings. Existing recordings remain available through `status` and `download`.
+For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. Voice availability is versioned. Discover a recommendation with the same installed CLI you will use to synthesize, for example `ttsbuddy voices --language fr --recommended --json`; use `--all` to inspect its full live catalog or `--offline` to inspect the bundled inventory. The English and French examples use `jq` to select the returned ID. Pass that ID with its matching language when you need reproducible settings. If a language query returns no voice, do not substitute an ID copied from another CLI/catalog version. Existing recordings remain available through `status` and `download`.
 
 ## Commands
 

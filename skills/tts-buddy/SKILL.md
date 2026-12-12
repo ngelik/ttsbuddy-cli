@@ -552,27 +552,27 @@ Missing metadata means unknown, not unsupported or unlimited. If filtering
 returns no voices, broaden the filter or consult the catalog; do not invent
 an ID.
 
-To reuse the recommended English voice and its speed in the commands below,
-capture the filtered result once. This example uses `jq`. Continue only when
-both values are present.
+To reuse a recommended voice and its speed in the commands below, capture the
+filtered result once. This example uses `jq`. Continue only when both values
+are present.
 
 ```sh
 LANGUAGE=en
 CHOICE="$("$TTSBUDDY_BIN" voices --language "$LANGUAGE" --recommended --json)"
 VOICE_ID="$(printf '%s' "$CHOICE" | jq -er '.[0].id // empty')"
 SPEED="$(printf '%s' "$CHOICE" | jq -er '.[0].recommended_speed // empty')"
+: "${VOICE_ID:?No recommended voice was returned}"
+: "${SPEED:?No recommended speed was returned}"
 ```
 
 To select another language, change `LANGUAGE` and repeat discovery with the
-same CLI binary. For example, set `LANGUAGE=no` for Norwegian. Use the
-returned ID and recommended speed with the matching `--language` flag.
-
-The [hosted voice catalog](https://www.ttsbuddy.com/api/v1/voices) lists
-language-specific defaults under `language_defaults`. When the user wants that
-default, look up the requested language in this map. If the installed CLI
-lists the entry’s ID for that language, use it. If the service lists the
-default but the CLI does not, use the REST request in section 9 with the
-entry’s `id` and `recommended_speed`.
+same CLI binary. Language availability is versioned: for example, the v0.19.0
+catalog does not list Norwegian, while a newer catalog may. Use only a voice
+returned by the installed CLI for the requested language, with the matching
+`--language` flag. If the query returns no voice, stop or update to a release
+whose catalog lists it; do not guess an ID or copy one from a different CLI or
+catalog version. The service does not currently advertise a universal default
+voice ID for every language, so do not assume a language-default mapping.
 
 Set voice, language, and speed explicitly when reproducibility matters.
 `speak` resolves flags, environment, local configuration, then built-in defaults
@@ -581,7 +581,10 @@ their flags are explicit; otherwise the backend uses account preferences.
 Local voice/language/speed configuration and environment variables do not
 override those omitted `web` options.
 
-If a saved voice is unavailable, repeat discovery for the requested language.
+If a saved voice is unavailable, repeat discovery for the requested language
+with the same CLI version. For REST, use the API's current voice-discovery
+contract and its returned ID/language pair; do not reuse an ID from a different
+CLI catalog version.
 
 ## 5. Prepare narration input
 
@@ -829,12 +832,24 @@ Content-Type: application/json
 Idempotency-Key: <stable key for this logical request>
 ```
 
-Build the JSON request body with the selected values from section 4:
+REST voice discovery is versioned separately from the CLI catalog. Read the
+[REST voice catalog](https://www.ttsbuddy.com/api/v1/voices) and choose a row
+from `.voices[]` that matches the requested speaker and locale. Use that row's
+`.code` as `voice` and its matching `.language_code` as `language`. The current
+REST voice catalog does not advertise speed fields, so omit `speed` unless the
+REST API documentation lists an accepted value for the selected voice. Do not
+reuse the CLI `id` or language-default behavior from section 4 in a REST
+request. If REST returns no matching row, do not guess an ID or borrow one from
+another CLI/catalog version.
+
+After selecting one REST catalog row, set these variables from that same row:
 
 ```sh
-jq -n --arg text "Original text to narrate" --arg voice "$VOICE_ID" \
-  --arg language "$LANGUAGE" --argjson speed "$SPEED" \
-  '{text: $text, voice: $voice, language: $language, speed: $speed}'
+REST_VOICE_CODE="${REST_VOICE_CODE:?Set from the selected row .code}"
+REST_LANGUAGE_CODE="${REST_LANGUAGE_CODE:?Set from the same row .language_code}"
+jq -n --arg text "Original text to narrate" --arg voice "$REST_VOICE_CODE" \
+  --arg language "$REST_LANGUAGE_CODE" \
+  '{text: $text, voice: $voice, language: $language}'
 ```
 
 Subscription credentials support direct text and webpage requests. A prepaid

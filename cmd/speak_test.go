@@ -939,13 +939,13 @@ func TestSpeakSupertonicLanguageFlag(t *testing.T) {
 	}))
 	home := t.TempDir()
 
-	r := runCLI(t, envForTest(home, apiSrv, "ttsb_test_key"), "speak", "-v", "st_m1", "--language", "fr", "bonjour", "--no-download")
+	r := runCLI(t, envForTest(home, apiSrv, "ttsb_test_key"), "speak", "-v", "st_m1", "--language", "uk", "привіт", "--no-download")
 	assertExitCode(t, r, 0)
 
 	if received["voice"] != "st_m1" {
 		t.Fatalf("voice: got %v", received["voice"])
 	}
-	if received["language"] != "fr" {
+	if received["language"] != "uk" {
 		t.Fatalf("language: got %v", received["language"])
 	}
 	if received["speed"] != 1.2 {
@@ -1032,10 +1032,10 @@ func TestSpeakConfiguredSupertonicLanguage(t *testing.T) {
 	}))
 	home := t.TempDir()
 
-	r := runCLI(t, append(envForTest(home, apiSrv, "ttsb_test_key"), "TTSBUDDY_LANGUAGE=de"), "speak", "-v", "st_m1", "hallo", "--no-download")
+	r := runCLI(t, append(envForTest(home, apiSrv, "ttsb_test_key"), "TTSBUDDY_LANGUAGE=uk"), "speak", "-v", "st_m1", "привіт", "--no-download")
 	assertExitCode(t, r, 0)
 
-	if received["language"] != "de" {
+	if received["language"] != "uk" {
 		t.Fatalf("language: got %v", received["language"])
 	}
 }

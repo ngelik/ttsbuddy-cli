@@ -208,7 +208,7 @@ func TestWebAllowsRetainedLanguageWithoutExplicitVoice(t *testing.T) {
 	}
 }
 
-func TestWebCanonicalizesCombinedVoiceAliasBeforeSubmission(t *testing.T) {
+func TestWebPreservesNamedVoiceIdentityBeforeSubmission(t *testing.T) {
 	home := t.TempDir()
 	var received map[string]interface{}
 	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -218,9 +218,9 @@ func TestWebCanonicalizesCombinedVoiceAliasBeforeSubmission(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "web-alias", "audio_url": "https://example.amazonaws.com/audio.mp3"})
 	}))
 	env := append(envForTest(home, apiSrv, "ttsb_test_key"), "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
-	r := runCLI(t, env, "web", "https://example.com/article", "--voice", "M1+A", "--language", "fr", "--no-download")
+	r := runCLI(t, env, "web", "https://example.com/article", "--voice", "M1+A", "--language", "uk", "--no-download")
 	assertExitCode(t, r, 0)
-	if received["voice"] != "st_m1" || received["language"] != "fr" {
+	if received["voice"] != "st_m1" || received["language"] != "uk" {
 		t.Fatalf("request alias was not canonicalized: %#v", received)
 	}
 }

@@ -271,12 +271,9 @@ deployed_voice=$(jq -er '.[0].id // empty' "$TB_OUT/deployed-english.json") || {
 }
 case "$deployed_voice" in
     nano:af_heart) english_engine=nano; english_count=28; alternate_voice=nano:am_liam ;;
-    st_m1) english_engine=supertonic; english_count=10; alternate_voice=st_m2 ;;
     *) echo "❌ Unrecognized deployed English recommendation."; exit 1 ;;
 esac
-tb voices --all --engine phonon --json >"$TB_OUT/deployed-phonon.json"
-phonon_count=$(jq -er 'map(select(.id == "phonon:default" and .engine == "phonon" and .language_code != "en")) | length' "$TB_OUT/deployed-phonon.json")
-deployed_count=$((300 + english_count + phonon_count))
+deployed_count=321
 echo "  Deployed English engine: $english_engine"
 tb config set key "$TTSBUDDY_API_KEY" >/dev/null 2>&1
 tb config set voice "$deployed_voice" >/dev/null 2>&1
@@ -389,14 +386,14 @@ voices_exit=$?
 set -e
 if [ "$voices_exit" -eq 0 ]; then
     count=$(tail -n +3 "$TB_OUT/_stdout" | wc -l | tr -d ' ')
-    if [ "$count" -eq 328 ] \
+    if [ "$count" -eq 321 ] \
         && grep -q "st_f1" "$TB_OUT/_stdout" \
         && grep -q "nano:af_heart" "$TB_OUT/_stdout" \
-        && grep -q "Louis" "$TB_OUT/_stdout" \
+        && grep -q "Giulia" "$TB_OUT/_stdout" \
         && ! grep -Eq '(^|[[:space:]])(F1|M1)([[:space:]]|$)' "$TB_OUT/_stdout"; then
-        pass "C.1 voices (retained native names)"
+        pass "C.1 voices (321 neutral catalog rows)"
     else
-        fail "C.1 voices" "expected exactly 328 rows with retained native names and no raw F1/M1 labels, got $count"
+        fail "C.1 voices" "expected exactly 321 rows with named voices and no raw F1/M1 labels, got $count"
     fi
 else
     fail "C.1 voices" "exit $voices_exit"
@@ -406,10 +403,13 @@ set +e
 tb voices --offline --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
 set -e
 if jq -e '
-    length == 328
+    length == 321
     and any(.[]; .id == "nano:af_heart" and .name == "Heart" and .language_code == "en")
-    and any(.[]; .id == "st_m1" and .name == "Louis" and .language_code == "fr")
-    and all(.[]; .name != "F1" and .name != "M1" and ((.engine == "supertonic" and .language_code != "en") or (.engine == "nano" and .language_code == "en")) and (has("quality") | not))
+    and any(.[]; .id == "voice:it-it-giulia" and .name == "Giulia" and .language_code == "it")
+    and ([.[] | select(.engine == "hosted")] | length == 293)
+    and ([.[] | select(.engine == "nano")] | length == 28)
+    and ([.[] | select(.language_code == "it")] | length == 6 and all(.[]; (.id | startswith("voice:"))))
+    and all(.[]; .name != "F1" and .name != "M1" and (has("quality") | not))
 ' "$TB_OUT/_stdout" >/dev/null 2>&1; then
     pass "C.2 voices --json (retained native names)"
 else
@@ -421,7 +421,7 @@ if tb voices --all >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"; then
     count=$(tail -n +3 "$TB_OUT/_stdout" | wc -l | tr -d ' ')
     if [ "$count" -eq "$deployed_count" ] &&
         grep -q "$deployed_voice" "$TB_OUT/_stdout" &&
-        grep -q "Louis" "$TB_OUT/_stdout" &&
+        grep -q "Giulia" "$TB_OUT/_stdout" &&
         ! grep -Eq '(^|[[:space:]])(F1|M1)([[:space:]]|$)' "$TB_OUT/_stdout"; then
         pass "C.3 voices --all (deployed native names)"
     else
@@ -433,14 +433,19 @@ fi
 
 if tb voices --all --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr" &&
     [ ! -s "$TB_OUT/_stderr" ] &&
-    jq -e --arg engine "$english_engine" --arg id "$deployed_voice" --argjson expected "$english_count" --argjson phonon "$phonon_count" '
+    jq -e --arg engine "$english_engine" --arg id "$deployed_voice" --argjson expected "$english_count" '
         ([.[] | select(.language_code == "en")] | length == $expected and all(.[]; .engine == $engine))
         and any(.[]; .id == $id and .language_code == "en")
-        and ([.[] | select(.engine == "supertonic" and .language_code != "en")] | length == 300)
-        and ([.[] | select(.engine == "phonon")] | length == $phonon and all(.[]; .id == "phonon:default" and .language_code != "en") and (map(.language_code) | unique | length) == $phonon)
-        and any(.[]; .id == "st_m1" and .name == "Louis" and .language_code == "fr")
+        and length == 321
+        and ([.[] | select(.engine == "hosted")] | length == 293)
+        and ([.[] | select(.id | startswith("voice:"))] | length == 123)
+        and ([.[] | select(.id | startswith("st_"))] | length == 170)
+        and ([.[] | select(.language_code == "it")] | length == 6 and all(.[]; (.id | startswith("voice:"))))
+        and ([.[] | select(.language_code == "es" and .locale_code == "es-es")] | length == 13)
+        and ([.[] | select(.language_code == "es" and .locale_code == "es-mx")] | length == 12)
+        and any(.[]; .id == "voice:it-it-giulia" and .name == "Giulia" and .language_code == "it")
     ' "$TB_OUT/_stdout" >/dev/null 2>&1; then
-    pass "C.4 voices --all --json (verified deployed catalog)"
+    pass "C.4 voices --all --json (verified neutral catalog)"
 else
     fail "C.4 voices --all --json" "invalid deployed catalog or unexpected diagnostic"
 fi
