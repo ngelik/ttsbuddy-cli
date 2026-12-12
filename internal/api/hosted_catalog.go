@@ -1,14 +1,11 @@
 package api
 
 import (
+	_ "embed"
 	"encoding/json"
-	"errors"
-	"math"
-	"regexp"
+	"fmt"
 	"strings"
 )
-
-var catalogLanguageCode = regexp.MustCompile(`^[a-z]{2}$`)
 
 type EnglishMode string
 
@@ -24,8 +21,54 @@ type HostedCatalog struct {
 	LanguageDefaults map[string]Voice
 }
 
-// The runner publishes a complete inventory. A partial transition must never
-// authorize an English job, so classify only the three supported inventories.
+// The neutral public catalog pins valid voice identities and language pairs.
+// The runtime still chooses the active renderer from the server route policy.
+//
+//go:embed hosted_voice_catalog.json
+var hostedVoiceCatalogJSON []byte
+
+var hostedVoiceRows = func() []Voice {
+	var rows []Voice
+	if err := json.Unmarshal(hostedVoiceCatalogJSON, &rows); err != nil {
+		panic(fmt.Sprintf("invalid embedded hosted voice catalog: %v", err))
+	}
+	return rows
+}()
+
+var hostedVoiceByIDMap = func() map[string]Voice {
+	rows := make(map[string]Voice, len(hostedVoiceRows))
+	for _, voice := range hostedVoiceRows {
+		rows[voice.ID] = voice
+	}
+	return rows
+}()
+
+var hostedNamedVoiceByID = func() map[string]Voice {
+	rows := make(map[string]Voice, 123)
+	for _, voice := range hostedVoiceRows {
+		if len(voice.ID) >= 6 && voice.ID[:6] == "voice:" {
+			rows[voice.ID] = voice
+		}
+	}
+	return rows
+}()
+
+func hostedVoiceByID(id string) (Voice, bool) {
+	voice, ok := hostedVoiceByIDMap[id]
+	return voice, ok
+}
+
+func canonicalHostedVoices() []Voice {
+	voices := make([]Voice, 0, len(hostedVoiceRows))
+	for _, voice := range hostedVoiceRows {
+		voice.Engine = "hosted"
+		voices = append(voices, withVoiceCapabilities(voice))
+	}
+	return voices
+}
+
+// parseHostedCatalog accepts only the complete neutral catalog. Older clients
+// are served a negotiated legacy response at the API boundary.
 func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	var envelope struct {
 		Voices           json.RawMessage  `json:"voices"`
@@ -33,127 +76,135 @@ func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 		LanguageDefaults map[string]Voice `json:"language_defaults"`
 	}
 	rows := raw
-	if json.Unmarshal(raw, &envelope) == nil {
+	isEnvelope := json.Unmarshal(raw, &envelope) == nil && len(envelope.Voices) > 0
+	if isEnvelope {
 		rows = envelope.Voices
 	}
-	var providers []struct {
-		Code      string   `json:"code"`
-		ID        string   `json:"id"`
-		VoiceID   string   `json:"voice_id"`
-		Engine    string   `json:"engine"`
-		Language  string   `json:"language_code"`
-		Languages []string `json:"supported_language_codes"`
+	var wireRows []map[string]json.RawMessage
+	if err := json.Unmarshal(rows, &wireRows); err != nil || len(wireRows) == 0 {
+		return nil, fmt.Errorf("hosted voice catalog is incomplete or inconsistent")
 	}
-	invalid := errors.New("provider voice inventory is incomplete or inconsistent")
-	if err := json.Unmarshal(rows, &providers); err != nil || (envelope.Total != nil && *envelope.Total != len(providers)) {
-		return nil, invalid
+	if envelope.Total != nil && *envelope.Total != len(wireRows) {
+		return nil, fmt.Errorf("hosted voice catalog is incomplete or inconsistent")
 	}
-	seen := map[string]bool{}
-	nano, styles, englishStyles := 0, 0, 0
-	var legacy []Voice
-	for _, p := range providers {
-		id := p.Code
+	voices := make([]Voice, 0, len(wireRows))
+	seen := make(map[string]bool, len(wireRows))
+	familyByLanguage := make(map[string]string)
+	englishCount := 0
+	for _, row := range wireRows {
+		var code, legacyID, voiceID string
+		_ = json.Unmarshal(row["code"], &code)
+		_ = json.Unmarshal(row["id"], &legacyID)
+		_ = json.Unmarshal(row["voice_id"], &voiceID)
+		id := code
 		if id == "" {
-			id = p.VoiceID
+			id = voiceID
 		}
 		if id == "" {
-			id = p.ID
+			id = legacyID
 		}
-		if id == "" || id != CanonicalVoiceID(id) || seen[id] || (p.ID != "" && p.ID != id) || (p.VoiceID != "" && p.VoiceID != id) {
-			return nil, invalid
+		if id == "" || id != CanonicalVoiceID(id) ||
+			(code != "" && code != id) || (legacyID != "" && legacyID != id) || (voiceID != "" && voiceID != id) {
+			return nil, fmt.Errorf("hosted voice catalog has a duplicate or inconsistent identity")
 		}
-		seen[id] = true
-		langs := p.Languages
-		if len(langs) == 0 {
-			langs = []string{p.Language}
+
+		var voice Voice
+		voice.ID = id
+		_ = json.Unmarshal(row["name"], &voice.Name)
+		_ = json.Unmarshal(row["gender"], &voice.Gender)
+		_ = json.Unmarshal(row["language"], &voice.Language)
+		_ = json.Unmarshal(row["language_code"], &voice.LanguageCode)
+		_ = json.Unmarshal(row["locale_code"], &voice.LocaleCode)
+		_ = json.Unmarshal(row["engine"], &voice.Engine)
+		_ = json.Unmarshal(row["accent"], &voice.Accent)
+		_ = json.Unmarshal(row["preview_url"], &voice.PreviewURL)
+		_ = json.Unmarshal(row["is_premium"], &voice.IsPremium)
+		voice.LanguageCode = strings.ToLower(strings.TrimSpace(voice.LanguageCode))
+		voice.LocaleCode = strings.ToLower(strings.TrimSpace(voice.LocaleCode))
+		if voice.LanguageCode == "" || voice.Name == "" || voice.Gender == "" {
+			return nil, fmt.Errorf("hosted voice catalog contains an incomplete voice")
 		}
+		var supported []string
+		if len(row["supported_language_codes"]) > 0 {
+			_ = json.Unmarshal(row["supported_language_codes"], &supported)
+		}
+		if len(supported) > 0 && (len(supported) != 1 || strings.ToLower(strings.TrimSpace(supported[0])) != voice.LanguageCode) {
+			return nil, fmt.Errorf("hosted voice catalog contains an unsupported language mapping")
+		}
+		pair := id + ":" + voice.LanguageCode
+		if seen[pair] {
+			return nil, fmt.Errorf("hosted voice catalog has a duplicate or inconsistent identity")
+		}
+		seen[pair] = true
+		family := "named"
 		if _, isNano := nanoVoices[id]; isNano {
-			if p.Engine != "nano" || p.Language != "en" || len(langs) != 1 || langs[0] != "en" {
-				return nil, invalid
+			if voice.Engine != "nano" || voice.LanguageCode != "en" ||
+				(voice.LocaleCode != "" && voice.LocaleCode != "en-us" && voice.LocaleCode != "en-gb") {
+				return nil, fmt.Errorf("hosted English catalog is inconsistent")
 			}
-			nano++
-			continue
-		}
-		if p.Engine != supertonicEngine || canonicalSupertonicVoiceID(id) == "" {
-			return nil, invalid
-		}
-		members := map[string]bool{}
-		for _, lang := range langs {
-			if lang != strings.TrimSpace(strings.ToLower(lang)) || !IsRetainedLanguageCode(lang) || members[lang] {
-				return nil, invalid
+			family = "nano"
+			englishCount++
+		} else if voice.Engine != "hosted" {
+			return nil, fmt.Errorf("hosted voice catalog contains unsupported metadata")
+		} else if expected, named := hostedNamedVoiceByID[id]; named {
+			if voice.LanguageCode != expected.LanguageCode || voice.LocaleCode != expected.LocaleCode {
+				return nil, fmt.Errorf("named voice has an invalid language or locale pair")
 			}
-			members[lang] = true
-		}
-		if !members[p.Language] {
-			return nil, invalid
-		}
-		for _, lang := range supertonicLanguageCodes {
-			if !members[lang] {
-				return nil, invalid
+		} else {
+			style := canonicalSupertonicVoiceID(id)
+			if style == "" || (!IsHostedStyleLanguageCode(voice.LanguageCode) && !isNamedHostedLanguage(voice.LanguageCode)) || voice.LocaleCode != voice.LanguageCode {
+				return nil, fmt.Errorf("style voice has an unsupported language pair")
 			}
+			family = "style"
 		}
-		styles++
-		if members["en"] {
-			englishStyles++
-			legacy = append(legacy, legacyEnglishStyle(id))
+		if previous := familyByLanguage[voice.LanguageCode]; previous != "" && previous != family {
+			return nil, fmt.Errorf("hosted voice catalog mixes renderer families for %s", voice.LanguageCode)
 		}
+		familyByLanguage[voice.LanguageCode] = family
+		voice = withVoiceCapabilities(voice)
+		voices = append(voices, voice)
 	}
-	if styles != 10 {
-		return nil, invalid
+	if englishCount != 0 && englishCount != len(nanoVoices) {
+		return nil, fmt.Errorf("hosted English catalog is incomplete")
 	}
-	var mode EnglishMode
-	switch {
-	case nano == len(nanoVoices) && englishStyles == 0:
+	defaults := make(map[string]Voice, len(envelope.LanguageDefaults))
+	for language, candidate := range envelope.LanguageDefaults {
+		language = strings.ToLower(strings.TrimSpace(language))
+		id := CanonicalVoiceID(candidate.ID)
+		if id == "" || !seen[id+":"+language] {
+			return nil, fmt.Errorf("hosted voice catalog has an invalid language default")
+		}
+		candidate.ID = id
+		candidate.LanguageCode = language
+		defaults[language] = candidate
+	}
+	if len(defaults) == 0 {
+		defaults = nil
+	}
+	mode := EnglishPaused
+	if englishCount > 0 {
 		mode = EnglishNano
-	case nano == 0 && englishStyles == 10:
-		mode = EnglishSupertonic
-	case nano == 0 && englishStyles == 0:
-		mode = EnglishPaused
-	default:
-		return nil, invalid
 	}
-	voices, err := parseVoiceResponse(rows)
-	if err != nil {
-		return nil, err
-	}
-	voices = append(voices, legacy...)
-	var defaults map[string]Voice
-	if envelope.LanguageDefaults != nil {
-		defaults = make(map[string]Voice)
-	}
-	for lang, v := range envelope.LanguageDefaults {
-		// Allow a future engine to coexist with a client that does not support it.
-		if v.Engine != "phonon" {
-			continue
-		}
-		if v.ID != PhononDefault || !catalogLanguageCode.MatchString(lang) || lang == "en" ||
-			(v.LanguageCode != "" && v.LanguageCode != lang) || strings.TrimSpace(v.Name) == "" ||
-			v.MinSpeed == nil || v.MaxSpeed == nil || v.RecommendedSpeed == nil {
-			return nil, invalid
-		}
-		// The hosted API may also advertise speeds outside the public CLI range.
-		minimum, maximum := math.Max(AcceptedSpeedMin, *v.MinSpeed), math.Min(AcceptedSpeedMax, *v.MaxSpeed)
-		if *v.MinSpeed <= 0 || *v.RecommendedSpeed < minimum || *v.RecommendedSpeed > maximum {
-			return nil, invalid
-		}
-		v.MinSpeed, v.MaxSpeed = &minimum, &maximum
-		v.LanguageCode, v.Language = lang, languageName(lang)
-		if lang == "no" {
-			v.Language = "Norwegian"
-		}
-		defaults[lang] = v
-		voices = append(voices, v)
+	if isEnvelope && envelope.Total == nil {
+		return nil, fmt.Errorf("hosted voice catalog is missing its reported count")
 	}
 	return &HostedCatalog{English: mode, Voices: voices, LanguageDefaults: defaults}, nil
 }
 
-func legacyEnglishStyle(id string) Voice {
-	names := []string{"Liam", "Noah", "Ethan", "James", "Lucas"}
-	gender := "Male"
-	if strings.HasPrefix(id, "st_f") {
-		gender = "Female"
-		names = []string{"Ava", "Emma", "Mia", "Grace", "Lily"}
+func isNamedHostedLanguage(language string) bool {
+	for _, voice := range hostedNamedVoiceByID {
+		if voice.LanguageCode == language {
+			return true
+		}
 	}
-	return withVoiceCapabilities(Voice{ID: id, Name: names[id[4]-'1'], Gender: gender,
-		Engine: supertonicEngine, LanguageCode: "en", Language: "American English"})
+	return false
+}
+
+func IsHostedStyleLanguageCode(language string) bool {
+	for _, supported := range hostedStyleLanguageCodes {
+		if language == supported {
+			return true
+		}
+	}
+	return false
 }

@@ -2,7 +2,7 @@
 
 Convert text, Markdown files, and webpages to MP3 with the [TTS Buddy](https://www.ttsbuddy.com) API. Use it interactively, in shell scripts, or with AI agents.
 
-- Discover English Nano speakers, language-specific Phonon defaults, and named Supertonic voices in the live catalog.
+- Discover English speakers, named voices, and supported language choices in the live catalog.
 - Read inline text, files, or stdin; extract readable articles from webpages.
 - Save audio locally, return JSON, and recover existing jobs without submitting them again.
 - Sign in through a browser or email, or use credentials for automation.
@@ -61,8 +61,8 @@ ttsbuddy speak --file article.md --output article.mp3
 cat notes.txt | ttsbuddy speak - --output notes.mp3
 
 # Find a French voice, then narrate French text
-ttsbuddy voices --language fr --recommended --json
-ttsbuddy speak "Bonjour" --voice st_m1 --language fr --speed 0.9 --output bonjour.mp3
+ttsbuddy voices --language fr --json
+ttsbuddy speak "Bonjour" --voice voice:fr-fr-arnaud --language fr --speed 0.9 --output bonjour.mp3
 
 # Narrate a webpage using your account's voice, language, and speed preferences
 ttsbuddy web https://www.ttsbuddy.com/docs/ --output guide.mp3
@@ -75,7 +75,7 @@ ttsbuddy status <job_id> --watch --json
 ttsbuddy download <job_id> --output recovered.mp3 --json
 ```
 
-For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. For English, choose a `nano:` voice such as `nano:bf_emma`. Run `ttsbuddy voices --language en --engine nano --json` for all speakers, accents and preview URLs. For other languages, `speak --language it` selects the live language default when no voice is configured. Discover it with `ttsbuddy voices --language it --recommended --json`. Languages with an active Phonon model advertise `phonon:default`. A named Supertonic style, such as `--voice st_f2 --language it`, continues to select that speaker where the catalog lists it. Existing recordings remain available through `status` and `download`.
+For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. For English, choose a `nano:` voice such as `nano:bf_emma`. Run `ttsbuddy voices --language en --engine nano --json` for speakers, accents, and preview URLs. Run `ttsbuddy voices --language it --json` to see the six Italian speakers; Spanish discovery also distinguishes Spain (`es-ES`) from Mexico (`es-MX`). If you omit `--voice`, the service resolves the current language preference. Existing recordings remain available through `status` and `download`.
 
 ## Commands
 
@@ -160,4 +160,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and contribution guidance, and 
 
 [MIT](LICENSE)
 
-For the currently deployed English catalog, run `ttsbuddy voices --all --language en`. The `voices --offline` command lists the bundled Nano inventory. English submissions verify live discovery. A complete pre-cutover catalog uses its native Supertonic IDs, activation selects Nano, and a paused or unavailable English catalog stops new English requests. Existing job IDs remain accessible through `status` and `download`.
+For the currently deployed English catalog, run `ttsbuddy voices --all --language en`. The `voices --offline` command lists the bundled English inventory. English submissions verify live discovery, and an unavailable catalog stops new English requests. Existing job IDs remain accessible through `status` and `download`.

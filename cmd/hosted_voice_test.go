@@ -10,16 +10,16 @@ import (
 )
 
 func TestEnglishSubmissionUsesOnlyTheDeployedInventory(t *testing.T) {
-	original := liveEnglishMode
-	t.Cleanup(func() { liveEnglishMode = original })
+	original := liveCatalog
+	t.Cleanup(func() { liveCatalog = original })
 	for _, tc := range []struct {
 		mode            api.EnglishMode
 		voice, language string
 		defaulted       bool
 		want            string
 	}{
-		{api.EnglishSupertonic, "nano:af_heart", "en", true, "st_m1"},
-		{api.EnglishSupertonic, "st_f4", "en-us", false, "st_f4"},
+		{api.EnglishSupertonic, "nano:af_heart", "en", true, ""},
+		{api.EnglishSupertonic, "st_f4", "en-us", false, ""},
 		{api.EnglishSupertonic, "nano:af_heart", "en", false, ""},
 		{api.EnglishNano, "nano:af_heart", "en", true, "nano:af_heart"},
 		{api.EnglishNano, "nano:bf_emma", "en-gb", false, "nano:bf_emma"},
@@ -29,11 +29,11 @@ func TestEnglishSubmissionUsesOnlyTheDeployedInventory(t *testing.T) {
 		{"", "st_m1", "en", false, ""},
 		{"", "nano:af_heart", "en", true, ""},
 	} {
-		liveEnglishMode = func(context.Context, string) (api.EnglishMode, error) {
+		liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
 			if tc.mode == "" {
-				return "", errors.New("catalog unavailable")
+				return nil, errors.New("catalog unavailable")
 			}
-			return tc.mode, nil
+			return &api.HostedCatalog{English: tc.mode, Voices: api.CuratedVoices()}, nil
 		}
 		got, lang, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, tc.voice, tc.language, 1, tc.defaulted)
 		if got != tc.want || (err != nil) != (tc.want == "") || (err == nil && lang != "en") {
@@ -42,30 +42,28 @@ func TestEnglishSubmissionUsesOnlyTheDeployedInventory(t *testing.T) {
 	}
 }
 
-func TestMultilingualSubmissionRespectsLanguageIntentAndNamedVoices(t *testing.T) {
+func TestMultilingualSubmissionUsesExactNamedPairsAndRouteDefaults(t *testing.T) {
 	previous := liveCatalog
 	t.Cleanup(func() { liveCatalog = previous })
-	minSpeed, maxSpeed := 0.7, 1.5
-	phonon := api.Voice{ID: api.PhononDefault, MinSpeed: &minSpeed, MaxSpeed: &maxSpeed}
 	liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
-		return &api.HostedCatalog{English: api.EnglishNano, LanguageDefaults: map[string]api.Voice{"it": phonon, "no": phonon}}, nil
+		return &api.HostedCatalog{English: api.EnglishNano, Voices: api.CuratedVoices()}, nil
 	}
-	for _, test := range []struct {
+	for _, tc := range []struct {
 		lang, voice string
 		implicit    bool
-		speed       float64
 		want        string
 		ok          bool
 	}{
-		{"it", "st_m1", true, 1.2, "", true}, {"no", "st_m1", true, 1.2, "", true}, {"uk", "st_m1", true, 1.2, "", true},
-		{"it", "st_f2", false, 1.2, "st_f2", true}, {"no", "st_m1", false, 1.2, "", false},
-		{"it", api.PhononDefault, false, 1.2, api.PhononDefault, true}, {"no", api.PhononDefault, false, 1.2, api.PhononDefault, true},
-		{"uk", api.PhononDefault, false, 1.2, "", false}, {"en", api.PhononDefault, false, 1.2, "", false},
-		{"it", api.PhononDefault, false, 0.5, "", false}, {"zz", "st_m1", true, 1.2, "", false},
+		{"it", "", true, "", true}, {"it", "voice:it-it-giulia", false, "voice:it-it-giulia", true},
+		{"it-IT", "voice:it-it-matteo", false, "voice:it-it-matteo", true},
+		{"es-MX", "voice:es-mx-lalo", false, "voice:es-mx-lalo", true},
+		{"es-ES", "", true, "", true}, {"es-MX", "", true, "", true},
+		{"es-MX", "voice:es-es-noa", false, "", false}, {"no", "st_m1", false, "", false},
+		{"uk", "", true, "", true}, {"en", "", true, "", false},
 	} {
-		v, lang, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, test.voice, test.lang, test.speed, test.implicit)
-		if (err == nil) != test.ok || v != test.want || test.ok && lang != test.lang {
-			t.Errorf("%+v -> %q %q %v", test, v, lang, err)
+		got, lang, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, tc.voice, tc.lang, 1.2, tc.implicit)
+		if (err == nil) != tc.ok || got != tc.want || tc.ok && lang == "" {
+			t.Errorf("%+v -> %q/%q %v", tc, got, lang, err)
 		}
 	}
 }
@@ -74,10 +72,44 @@ func TestMultilingualDefaultBeforeCatalogExtension(t *testing.T) {
 	previous := liveCatalog
 	t.Cleanup(func() { liveCatalog = previous })
 	liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
-		return &api.HostedCatalog{English: api.EnglishNano}, nil
+		return &api.HostedCatalog{English: api.EnglishNano, Voices: api.CuratedVoices()}, nil
 	}
 	selected, lang, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, "st_m1", "it", 1.2, true)
-	if err != nil || selected != "st_m1" || lang != "it" {
-		t.Fatalf("legacy request: %q/%q %v", selected, lang, err)
+	if err != nil || selected != "" || lang != "it" {
+		t.Fatalf("route-selected default: %q/%q %v", selected, lang, err)
+	}
+}
+
+func TestSubmissionValidationUsesActiveFallbackPolicyCatalog(t *testing.T) {
+	previous := liveCatalog
+	t.Cleanup(func() { liveCatalog = previous })
+	fallback := api.HostedCatalog{English: api.EnglishPaused}
+	for _, voice := range api.CuratedVoices() {
+		if voice.LanguageCode != "it" && (voice.LanguageCode != "en" || voice.Engine != "nano") {
+			fallback.Voices = append(fallback.Voices, voice)
+		}
+	}
+	for _, style := range []string{"st_m1", "st_m2", "st_m3", "st_m4", "st_m5", "st_f1", "st_f2", "st_f3", "st_f4", "st_f5"} {
+		fallback.Voices = append(fallback.Voices, api.Voice{
+			ID: style, Name: style, Gender: "Female", Language: "Italian", LanguageCode: "it",
+			LocaleCode: "it", Engine: "hosted",
+		})
+	}
+	liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) { return &fallback, nil }
+
+	for _, tc := range []struct {
+		voice, language string
+		want            string
+		ok              bool
+	}{
+		{"st_f1", "it", "st_f1", true},
+		{"st_f1", "it-IT", "st_f1", true},
+		{"voice:it-it-giulia", "it", "", false},
+		{"voice:es-es-noa", "es-MX", "", false},
+	} {
+		voice, language, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, tc.voice, tc.language, 1.2, false)
+		if (err == nil) != tc.ok || voice != tc.want || tc.ok && language == "" {
+			t.Errorf("fallback policy %+v -> %q/%q %v", tc, voice, language, err)
+		}
 	}
 }
