@@ -21,22 +21,25 @@ brew install ngelik/tap/ttsbuddy
 brew upgrade ngelik/tap/ttsbuddy
 ```
 
-**Go** — install or update:
+**Binaries** — download the [latest release](https://github.com/ngelik/ttsbuddy-cli/releases/latest) for macOS or Linux (Apple Silicon/ARM64 or x86-64), then put `ttsbuddy` on your `PATH`. Releases include checksums, signed checksum bundles, SBOMs, and GitHub provenance attestations.
+
+**Go source build (pinned fallback)** — prefer Homebrew or an official release binary. If you need to install from Go source, pin both versions to the same release. The linker value omits the leading `v` so the CLI sends the compatible version in its live-catalog User-Agent:
 
 ```bash
-go install github.com/ngelik/ttsbuddy-cli/cmd/ttsbuddy@latest
+go install -ldflags='-X github.com/ngelik/ttsbuddy-cli/cmd.Version=0.19.0' github.com/ngelik/ttsbuddy-cli/cmd/ttsbuddy@v0.19.0
 ```
 
-Add your `GOBIN` directory (by default, `$(go env GOPATH)/bin`) to `PATH` if needed.
-
-**Binaries** — download the [latest release](https://github.com/ngelik/ttsbuddy-cli/releases/latest) for macOS or Linux (Apple Silicon/ARM64 or x86-64), then put `ttsbuddy` on your `PATH`. Releases include checksums, signed checksum bundles, SBOMs, and GitHub provenance attestations.
+Keep the linker version (`0.19.0`) and module version (`v0.19.0`) in sync. For this release, `go install ...@latest` embeds `v0.19.0` in the CLI version and live voice discovery returns `CATALOG_UNAVAILABLE`. Add your `GOBIN` directory (by default, `$(go env GOPATH)/bin`) to `PATH` if needed.
 
 Check the version and which installation your shell uses:
 
 ```bash
 ttsbuddy version
 type -a ttsbuddy
+ttsbuddy voices --language en --recommended --json
 ```
+
+The `voices` command is a live-catalog smoke check: it should return one English voice record and does not submit synthesis or use plan quota. If it returns `CATALOG_UNAVAILABLE`, check network access and the installed version; Go installs should use the pinned command above.
 
 ## Quick start
 
