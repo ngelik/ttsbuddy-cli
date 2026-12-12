@@ -544,7 +544,7 @@ Missing metadata means unknown, not unsupported or unlimited. If filtering
 returns no voices, broaden the filter or consult the catalog; do not invent
 an ID.
 
-Use the English IDs returned by live discovery. A complete pre-cutover inventory reports ten Supertonic styles. After activation it reports 28 canonical Nano speakers, including British Emma as `nano:bf_emma`. A paused or unavailable catalog stops new English requests. For other languages, select the deployed default with `ttsbuddy voices --language it --recommended --json`. A language with an enabled Phonon checkpoint lists `phonon:default`. An explicitly selected named Supertonic style stays on Supertonic.
+Use the IDs returned by live discovery. English discovery lists 28 available speakers, including British Emma as `nano:bf_emma`. An unavailable catalog stops new English requests. Run `ttsbuddy voices --language it --json` to discover the six Italian speakers. Spanish discovery distinguishes Spain (`es-ES`) and Mexico (`es-MX`). If you omit a voice, the service resolves the current language preference; otherwise choose an exact ID and language pair from discovery. Existing jobs remain available through `status` and `download`.
 Set voice, language, and speed explicitly when reproducibility matters.
 `speak` resolves flags, environment, local configuration, then built-in defaults
 (the deployed English default, speed `1.2`). `web` sends voice, language, and speed only when
@@ -552,7 +552,7 @@ their flags are explicit; otherwise the backend uses account preferences.
 Local voice/language/speed configuration and environment variables do not
 override those omitted `web` options.
 
-After activation the English default is `nano:af_heart`. Choose a current English speaker when a saved style has retired.
+The English default is `nano:af_heart`. Choose a current English speaker when a saved choice has retired.
 
 ## 5. Prepare narration input
 

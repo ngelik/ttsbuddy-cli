@@ -16,6 +16,7 @@ type Voice struct {
 	Gender           string   `json:"gender"`
 	Language         string   `json:"language"`
 	LanguageCode     string   `json:"language_code,omitempty"`
+	LocaleCode       string   `json:"locale_code,omitempty"`
 	Engine           string   `json:"engine,omitempty"`
 	Accent           string   `json:"accent,omitempty"`
 	PreviewURL       string   `json:"preview_url,omitempty"`
@@ -25,8 +26,7 @@ type Voice struct {
 	RecommendedSpeed *float64 `json:"recommended_speed,omitempty"`
 }
 
-const supertonicEngine = "supertonic"
-const PhononDefault = "phonon:default"
+const supertonicEngine = "hosted"
 
 // Accepted speed metadata is shared by the agent API and provider adapter.
 // Supertonic requests below 0.7 are accepted at the API boundary and then
@@ -69,12 +69,11 @@ var supertonicLanguageNames = map[string]string{
 	"tr": "Turkish",
 	"uk": "Ukrainian",
 	"vi": "Vietnamese",
+	"no": "Norwegian",
 }
 
-var supertonicLanguageCodes = []string{
-	"fr", "de", "ja", "ko", "ar", "es", "it", "pt", "hi",
-	"nl", "pl", "ru", "tr", "sv", "uk", "vi", "id", "cs", "da",
-	"el", "fi", "hu", "ro", "sk", "bg", "hr", "lt", "lv", "sl", "et",
+var hostedStyleLanguageCodes = []string{
+	"bg", "cs", "da", "el", "et", "hr", "hu", "id", "lt", "lv", "ro", "ru", "sk", "sl", "tr", "uk", "vi",
 }
 
 var supertonicNativeNames = map[string]map[string][]string{
@@ -130,7 +129,7 @@ bf_alice bf_emma bf_isabella bf_lily bm_daniel bm_fable bm_george bm_lewis`)
 		id := "nano:" + speaker
 		voices[id] = Voice{
 			ID: id, Name: strings.ToUpper(name[:1]) + name[1:], Gender: gender,
-			Language: language, LanguageCode: "en", Engine: "nano", Accent: accent,
+			Language: language, LanguageCode: "en", LocaleCode: strings.ToLower(accent), Engine: "nano", Accent: accent,
 			PreviewURL: nanoPreviewBase + speaker + ".mp3",
 		}
 	}
@@ -146,20 +145,7 @@ func CuratedVoices() []Voice {
 	}
 	SortVoices(voices)
 
-	for _, voice := range []Voice{
-		{ID: "st_m1", Name: "M1", Gender: "Male", Engine: supertonicEngine},
-		{ID: "st_m2", Name: "M2", Gender: "Male", Engine: supertonicEngine},
-		{ID: "st_m3", Name: "M3", Gender: "Male", Engine: supertonicEngine},
-		{ID: "st_m4", Name: "M4", Gender: "Male", Engine: supertonicEngine},
-		{ID: "st_m5", Name: "M5", Gender: "Male", Engine: supertonicEngine},
-		{ID: "st_f1", Name: "F1", Gender: "Female", Engine: supertonicEngine},
-		{ID: "st_f2", Name: "F2", Gender: "Female", Engine: supertonicEngine},
-		{ID: "st_f3", Name: "F3", Gender: "Female", Engine: supertonicEngine},
-		{ID: "st_f4", Name: "F4", Gender: "Female", Engine: supertonicEngine},
-		{ID: "st_f5", Name: "F5", Gender: "Female", Engine: supertonicEngine},
-	} {
-		voices = append(voices, expandVoiceModes(voice, supertonicLanguageCodes)...)
-	}
+	voices = append(voices, canonicalHostedVoices()...)
 
 	for i := range voices {
 		voices[i] = withVoiceCapabilities(voices[i])
@@ -199,16 +185,38 @@ func IsRetainedVoiceLanguagePair(voiceID, languageCode string) bool {
 	if _, ok := nanoVoices[id]; ok {
 		return language == "en"
 	}
-	_, ok := supertonicLanguageNames[language]
-	return canonicalSupertonicVoiceID(id) != "" && ok
+	if named, ok := hostedNamedVoiceByID[id]; ok {
+		return language == named.LanguageCode
+	}
+	style := canonicalSupertonicVoiceID(id)
+	if style == "" {
+		return false
+	}
+	for _, code := range hostedStyleLanguageCodes {
+		if language == code {
+			return true
+		}
+	}
+	return false
 }
 
 // CanonicalRetainedLanguageCode accepts a Nano speaker's matching regional locale.
 func CanonicalRetainedLanguageCode(voiceID, languageCode string) string {
 	voiceID = CanonicalVoiceID(voiceID)
 	languageCode = strings.ToLower(strings.TrimSpace(languageCode))
-	if voice, ok := nanoVoices[voiceID]; ok && strings.EqualFold(languageCode, voice.Accent) {
-		return "en"
+	if voice, ok := nanoVoices[voiceID]; ok {
+		if languageCode == "en" || strings.EqualFold(languageCode, voice.Accent) {
+			return "en"
+		}
+		// Keep a mismatched regional tag intact so it cannot collapse to English.
+		return languageCode
+	}
+	if named, ok := hostedNamedVoiceByID[voiceID]; ok {
+		if languageCode == strings.ToLower(named.LocaleCode) || languageCode == strings.ToLower(named.LanguageCode) {
+			return named.LanguageCode
+		}
+		// A different Spanish region, for example, must remain distinguishable.
+		return languageCode
 	}
 	return languageCode
 }
@@ -216,20 +224,29 @@ func CanonicalRetainedLanguageCode(voiceID, languageCode string) string {
 // CanonicalVoiceID normalizes supported current voice IDs and aliases. It
 // returns an empty string for retired or unknown IDs.
 func CanonicalVoiceID(voiceID string) string {
-	if normalizeFilterValue(voiceID) == PhononDefault {
-		return PhononDefault
-	}
-	if v, ok := nanoVoices[strings.ToLower(strings.TrimSpace(voiceID))]; ok {
+	normalized := strings.ToLower(strings.TrimSpace(voiceID))
+	if v, ok := nanoVoices[normalized]; ok {
 		return v.ID
 	}
-	return canonicalSupertonicVoiceID(voiceID)
+	if _, ok := hostedVoiceByID(normalized); ok {
+		return normalized
+	}
+	return canonicalSupertonicVoiceID(normalized)
 }
 
 // IsRetainedLanguageCode validates a language against the current voice catalog.
 func IsRetainedLanguageCode(languageCode string) bool {
 	code := strings.ToLower(strings.TrimSpace(languageCode))
 	_, ok := supertonicLanguageNames[code]
-	return ok || code == "en"
+	if ok || code == "en" {
+		return true
+	}
+	for _, voice := range hostedNamedVoiceByID {
+		if code == strings.ToLower(voice.LocaleCode) {
+			return true
+		}
+	}
+	return false
 }
 
 // FilterVoices returns voices matching the requested language and engine.
@@ -241,7 +258,7 @@ func FilterVoices(voices []Voice, languageCode, engine string) []Voice {
 	engine = normalizeFilterValue(engine)
 	filtered := make([]Voice, 0, len(voices))
 	for _, voice := range voices {
-		if languageCode != "" && normalizeFilterValue(voice.LanguageCode) != languageCode && normalizeFilterValue(voice.Accent) != languageCode {
+		if languageCode != "" && normalizeFilterValue(voice.LanguageCode) != languageCode && normalizeFilterValue(voice.LocaleCode) != languageCode && normalizeFilterValue(voice.Accent) != languageCode {
 			continue
 		}
 		if engine != "" && normalizeFilterValue(voice.Engine) != engine {
@@ -287,7 +304,7 @@ func RecommendedVoice(voices []Voice) (Voice, bool) {
 	}
 	candidates := append([]Voice(nil), voices...)
 	SortVoices(candidates)
-	for _, preferredID := range []string{config.DefaultVoice, PhononDefault, "st_m1"} {
+	for _, preferredID := range []string{config.DefaultVoice, "st_m1"} {
 		for _, voice := range candidates {
 			if voice.ID == preferredID {
 				return voice, true
@@ -351,6 +368,7 @@ func parseVoiceResponse(raw json.RawMessage) ([]Voice, error) {
 			_ = json.Unmarshal(item["gender"], &v.Gender)
 			_ = json.Unmarshal(item["language"], &v.Language)
 			_ = json.Unmarshal(item["language_code"], &v.LanguageCode)
+			_ = json.Unmarshal(item["locale_code"], &v.LocaleCode)
 			_ = json.Unmarshal(item["engine"], &v.Engine)
 			_ = json.Unmarshal(item["preview_url"], &v.PreviewURL)
 			_ = json.Unmarshal(item["is_premium"], &v.IsPremium)
@@ -396,8 +414,18 @@ func expandVoiceModes(voice Voice, supportedLanguageCodes []string) []Voice {
 		}
 		return nil
 	}
+	if named, ok := hostedNamedVoiceByID[voice.ID]; ok {
+		if voice.Engine != "" && !strings.EqualFold(strings.TrimSpace(voice.Engine), "hosted") {
+			return nil
+		}
+		if voice.LanguageCode != named.LanguageCode || voice.LocaleCode != named.LocaleCode {
+			return nil
+		}
+		voice.Engine = "hosted"
+		return []Voice{withVoiceCapabilities(voice)}
+	}
 	id := canonicalSupertonicVoiceID(voice.ID)
-	if id == "" || (voice.Engine != "" && !strings.EqualFold(strings.TrimSpace(voice.Engine), supertonicEngine)) {
+	if id == "" || (voice.Engine != "" && !strings.EqualFold(strings.TrimSpace(voice.Engine), "hosted") && !strings.EqualFold(strings.TrimSpace(voice.Engine), supertonicEngine)) {
 		return nil
 	}
 	voice.ID = id
@@ -408,16 +436,24 @@ func expandVoiceModes(voice Voice, supportedLanguageCodes []string) []Voice {
 		if code == "" || seen[code] {
 			continue
 		}
-		if _, ok := supertonicLanguageNames[code]; !ok {
+		allowed := false
+		for _, styleLanguage := range hostedStyleLanguageCodes {
+			if code == styleLanguage {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
 			continue
 		}
 		seen[code] = true
 		mode := voice
-		mode.Engine = supertonicEngine
+		mode.Engine = "hosted"
 		mode.LanguageCode = code
+		mode.LocaleCode = code
 		mode.Language = languageName(code)
 		mode.Name = supertonicDisplayName(mode.ID, code, mode.Gender, mode.Name)
-		expanded = append(expanded, mode)
+		expanded = append(expanded, withVoiceCapabilities(mode))
 	}
 	return expanded
 }
