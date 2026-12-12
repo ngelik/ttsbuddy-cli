@@ -3,11 +3,14 @@ package cmd
 import (
 	"errors"
 	"net/http"
+	"regexp"
 
 	"github.com/ngelik/ttsbuddy-cli/internal/api"
 	"github.com/ngelik/ttsbuddy-cli/internal/clerkfapi"
 	"github.com/ngelik/ttsbuddy-cli/internal/config"
 )
+
+var canonicalRequestID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // structuredExitError keeps human copy and machine recovery metadata together.
 // The metadata is intentionally fixed/allowlisted; provider strings are never
@@ -35,9 +38,31 @@ func structuredErrorPayload(err *exitError) api.CLIError {
 	payload := api.NewCLIErrorWithRecovery(code, err.msg, err.reason, err.nextAction, err.retryable, err.retryAfterSeconds)
 	payload.Error.ServerCode = err.serverCode
 	payload.Error.Action = err.action
-	payload.Error.HumanActionRequired = err.reason == "BROWSER_AUTH_REQUIRED" || err.reason == "PAYMENT_ACTION_REQUIRED" || err.reason == "PAYMENT_SETUP_REQUIRED" || err.reason == "BILLING_AUTHORIZATION_REQUIRED" || err.reason == "BILLING_MANUAL_REVIEW_REQUIRED"
+	payload.Error.HumanActionRequired = err.reason == "BROWSER_AUTH_REQUIRED" || err.reason == "PAYMENT_ACTION_REQUIRED" || err.reason == "PAYMENT_SETUP_REQUIRED" || err.reason == "BILLING_AUTHORIZATION_REQUIRED" || err.reason == "BILLING_MANUAL_REVIEW_REQUIRED" || err.reason == "JOB_PERSISTENCE_FAILED"
 	payload.Error.IdempotencyKey = err.idempotencyKey
+	payload.Error.Details = err.details
 	return payload
+}
+
+func classifyJobPersistenceFailure(response *api.TTSResponse) *exitError {
+	message := "The TTS service could not confirm this job's saved state. Do not retry or rotate the idempotency key. Contact support@ttsbuddy.com."
+	nextAction := "Do not retry or rotate the idempotency key. Contact support@ttsbuddy.com and provide the request ID if available."
+	mapped := structuredExitError(1, message, "CLI_ERROR", "JOB_PERSISTENCE_FAILED", nextAction, false, 0)
+	mapped.serverCode = api.ErrInternalError
+
+	if response != nil && response.Meta != nil && validRequestID(response.Meta.RequestID) {
+		requestID := response.Meta.RequestID
+		mapped.msg += " Provide request ID " + requestID + "."
+		mapped.nextAction = "Do not retry or rotate the idempotency key. Contact support@ttsbuddy.com with request_id " + requestID + "."
+		mapped.details = map[string]any{"request_id": requestID}
+	}
+	return mapped
+}
+
+// validRequestID accepts canonical RFC UUIDs only. Error responses may contain
+// arbitrary text; never include an unvalidated value in user-facing guidance.
+func validRequestID(value string) bool {
+	return canonicalRequestID.MatchString(value)
 }
 
 func classifyClerkAuthError(err error, signup bool) *exitError {
@@ -213,6 +238,9 @@ func classifyAPIErrorWithCredential(err error, status int, idempotencyKey, crede
 		mapped.action = submissionRetryAction()
 		return mapped
 	}
+	if api.IsJobPersistenceFailure(&apiErr.Response) {
+		return classifyJobPersistenceFailure(&apiErr.Response)
+	}
 	code := apiErr.ErrorCode()
 	message := "API request failed"
 	reason := "API_ERROR"
@@ -333,4 +361,21 @@ func classifyAPIErrorWithCredential(err error, status int, idempotencyKey, crede
 		mapped.idempotencyKey = ""
 	}
 	return mapped
+}
+
+func classifySubmissionFailure(result api.RetryResult, interrupted bool, credential, interruptMessage string) *exitError {
+	// An API stop response is stronger evidence than a concurrent local cancel:
+	// preserve the server's do-not-retry instruction and support request ID.
+	if api.IsJobPersistenceFailure(result.Response) {
+		return classifyAPIErrorWithCredential(result.Err, result.Status, result.EffectiveKey, credential)
+	}
+	if interrupted {
+		if interruptMessage == "" {
+			interruptMessage = "interrupted while submitting the request"
+		}
+		mapped := structuredExitError(130, interruptMessage, "CLI_ERROR", "REQUEST_INTERRUPTED", "Retry the same request with --idempotency-key <same-value>.", true, 0)
+		mapped.idempotencyKey = result.EffectiveKey
+		return mapped
+	}
+	return classifyAPIErrorWithCredential(result.Err, result.Status, result.EffectiveKey, credential)
 }

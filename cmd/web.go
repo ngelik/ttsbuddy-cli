@@ -192,15 +192,11 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 
 	if err != nil {
 		submitSpin.Stop()
-		if ctx.Err() != nil {
-			if !flagJSON {
-				fmt.Fprintln(os.Stderr, "\nInterrupted.")
-			}
-			mapped := structuredExitError(130, "interrupted while submitting the request", "CLI_ERROR", "REQUEST_INTERRUPTED", "Retry the same request with --idempotency-key <same-value>.", true, 0)
-			mapped.idempotencyKey = retryResult.EffectiveKey
-			return mapped
+		interrupted := ctx.Err() != nil
+		if interrupted && !api.IsJobPersistenceFailure(resp) && !flagJSON {
+			fmt.Fprintln(os.Stderr, "\nInterrupted.")
 		}
-		return classifyAPIErrorWithCredential(err, status, retryResult.EffectiveKey, resolved.APIKey)
+		return classifySubmissionFailure(retryResult, interrupted, resolved.APIKey, "interrupted while submitting the request")
 	}
 	submitSpin.Stop()
 

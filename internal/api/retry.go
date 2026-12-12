@@ -78,6 +78,12 @@ func WithRetryResult(ctx context.Context, cfg RetryConfig, fn SpeakFunc, initial
 		}
 
 		// API responded with an error
+		// A job persistence failure means the provider may already be running
+		// this request. Stop immediately: replaying this key or rotating to a
+		// new one could submit duplicate work.
+		if IsJobPersistenceFailure(&apiErr.Response) {
+			return RetryResult{Response: resp, Status: status, Err: err, EffectiveKey: lastSentKey}
+		}
 		if !IsRetryable(apiErr.ErrorCode(), apiErr.StatusCode) {
 			return RetryResult{Response: resp, Status: status, Err: err, EffectiveKey: lastSentKey}
 		}

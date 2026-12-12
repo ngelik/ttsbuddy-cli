@@ -119,6 +119,8 @@ Find the text-to-speech skill in these directories:
 
 Agent access is issued through the owner-approved [Auth.md flow](https://www.ttsbuddy.com/auth.md). The CLI accepts those credentials but does not register or renew them. Structured email authentication is also available for authorized mailbox workflows; see the skill for the start/verify protocol.
 
+For CLI builds containing the job-persistence fix, a `JOB_PERSISTENCE_FAILED` response stops automatic retries and key rotation. Do not submit it again with the same or a fresh idempotency key; contact [support@ttsbuddy.com](mailto:support@ttsbuddy.com) with the validated `request_id` shown in the error when available.
+
 **Login approval is not spending permission.** Production agent purchases require a separate owner grant for the exact monthly upgrade, completed payment setup, a current quote, and an explicit `billing upgrade` command. Exhausted quota, login, and synthesis retries never purchase a plan automatically. Follow the skill's billing procedure before any purchase or synthesis retry.
 
 ## Permanently delete an account
