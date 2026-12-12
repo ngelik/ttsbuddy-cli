@@ -111,6 +111,83 @@ func TestClassifyAPIErrorPreservesServerCodeAndRecovery(t *testing.T) {
 	}
 }
 
+func TestClassifyJobPersistenceFailureStopsAndSanitizesRecovery(t *testing.T) {
+	const requestID = "11111111-1111-4111-8111-111111111111"
+	const privateDetail = "provider-task-secret-987"
+	response := api.TTSResponse{
+		Error: &api.APIError{
+			Code:    api.ErrInternalError,
+			Message: "Job persistence failed. Do NOT retry with the same Idempotency-Key. Contact support with request_id. " + privateDetail + ". Use a new Idempotency-Key.",
+		},
+		Meta: &api.Meta{RequestID: requestID},
+	}
+	apiErr := &api.APIResponseError{StatusCode: http.StatusInternalServerError, Response: response}
+	mapped := classifyAPIErrorWithCredential(apiErr, http.StatusInternalServerError, "submitted-key", "")
+	if mapped.reason != "JOB_PERSISTENCE_FAILED" || mapped.retryable || mapped.idempotencyKey != "" {
+		t.Fatalf("mapped=%#v, want non-retryable persistence failure without a reusable key", mapped)
+	}
+	if strings.Contains(mapped.nextAction, "fresh idempotency key") || strings.Contains(mapped.nextAction, "retry_submission") || !strings.Contains(mapped.nextAction, "Do not retry or rotate") {
+		t.Fatalf("unsafe next action: %q", mapped.nextAction)
+	}
+	if !strings.Contains(mapped.msg, requestID) || !strings.Contains(mapped.msg, "support@ttsbuddy.com") || strings.Contains(mapped.msg, privateDetail) || strings.Contains(mapped.msg, "Use a new Idempotency-Key") {
+		t.Fatalf("unsafe or incomplete human message: %q", mapped.msg)
+	}
+	payload := structuredErrorPayload(mapped)
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonText := string(encoded)
+	if payload.Error.Retryable || payload.Error.Action != nil || payload.Error.IdempotencyKey != "" || !payload.Error.HumanActionRequired || payload.Error.ServerCode != api.ErrInternalError {
+		t.Fatalf("unsafe JSON recovery payload: %#v", payload.Error)
+	}
+	if payload.Error.Details["request_id"] != requestID {
+		t.Fatalf("details=%#v, want validated request_id", payload.Error.Details)
+	}
+	if strings.Contains(jsonText, privateDetail) || strings.Contains(jsonText, "Use a new Idempotency-Key") {
+		t.Fatalf("untrusted server detail leaked into JSON: %s", jsonText)
+	}
+}
+
+func TestClassifyTerminalJobPersistenceFailureDoesNotSuggestFreshKey(t *testing.T) {
+	const requestID = "22222222-2222-4222-8222-222222222222"
+	response := &api.TTSResponse{
+		Status: "failed",
+		Error: &api.APIError{
+			Code:    api.ErrInternalError,
+			Message: "Job persistence failed. Do NOT retry with the same Idempotency-Key. Contact support with request_id. Use a new Idempotency-Key.",
+		},
+		Meta: &api.Meta{RequestID: requestID},
+	}
+	mapped := classifyTerminalResponse(response, "job-123")
+	if mapped.reason != "JOB_PERSISTENCE_FAILED" || mapped.retryable || mapped.idempotencyKey != "" {
+		t.Fatalf("mapped=%#v, want non-retryable persistence failure", mapped)
+	}
+	if strings.Contains(mapped.nextAction, "fresh idempotency key") || strings.Contains(mapped.nextAction, "Use a new") || !strings.Contains(mapped.msg, requestID) {
+		t.Fatalf("terminal mapping overrode persistence stop guidance: %#v", mapped)
+	}
+}
+
+func TestClassifyJobPersistenceFailureOmitsMalformedRequestID(t *testing.T) {
+	const privateID = "request-id <script>bad</script>"
+	response := api.TTSResponse{
+		Error: &api.APIError{Code: api.ErrInternalError, Message: "Job persistence failed. Do NOT retry with the same Idempotency-Key. Contact support with request_id. extra private details"},
+		Meta:  &api.Meta{RequestID: privateID},
+	}
+	mapped := classifyAPIError(&api.APIResponseError{StatusCode: http.StatusInternalServerError, Response: response}, http.StatusInternalServerError)
+	payload := structuredErrorPayload(mapped)
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(mapped.msg, privateID) || strings.Contains(string(encoded), privateID) || strings.Contains(string(encoded), "extra private details") {
+		t.Fatalf("unvalidated response data leaked: %s / %s", mapped.msg, encoded)
+	}
+	if len(payload.Error.Details) != 0 {
+		t.Fatalf("details=%#v, want malformed request ID omitted", payload.Error.Details)
+	}
+}
+
 func TestClassifyAgentCredential401UsesAuthMDRenewalGuidance(t *testing.T) {
 	agent := "ttsa_" + strings.Repeat("a", 8) + "_" + strings.Repeat("b", 48)
 	err := &api.APIResponseError{StatusCode: http.StatusUnauthorized, Response: api.TTSResponse{Error: &api.APIError{Code: api.ErrInvalidKey, Message: "expired or revoked"}}}

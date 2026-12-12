@@ -1,6 +1,9 @@
 package api
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const maxRecoveryRetryAfterSeconds = int64(9223372036)
 
@@ -18,6 +21,9 @@ const (
 	ErrTTSProviderError     = "TTS_PROVIDER_ERROR"
 	ErrInternalError        = "INTERNAL_ERROR"
 )
+
+const jobPersistenceFailurePrefix = "Job persistence failed."
+const jobPersistenceNoRetryInstruction = "Do NOT retry with the same Idempotency-Key"
 
 // SpeakRequest is the POST body for agent-tts.
 type SpeakRequest struct {
@@ -208,6 +214,22 @@ func IsRetryable(code string, httpStatus int) bool {
 		return true
 	}
 	return false
+}
+
+// IsJobPersistenceFailure identifies the server's stop response for a job
+// whose provider submission succeeded but could not be safely persisted. The
+// API currently uses INTERNAL_ERROR for this response, so require both its
+// stable message prefix and explicit same-key stop instruction. Treating
+// appended server details as part of the signal is safe because this detector
+// only stops automatic submission retries; user-facing output is separately
+// allowlisted.
+func IsJobPersistenceFailure(response *TTSResponse) bool {
+	if response == nil || response.Error == nil || response.Error.Code != ErrInternalError {
+		return false
+	}
+	message := strings.ToLower(response.Error.Message)
+	return strings.HasPrefix(message, strings.ToLower(jobPersistenceFailurePrefix)) &&
+		strings.Contains(message, strings.ToLower(jobPersistenceNoRetryInstruction))
 }
 
 // NeedsNewIdempotencyKey returns true if the error message indicates

@@ -199,16 +199,15 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 
 	if err != nil {
 		spin.Stop()
-		if ctx.Err() != nil {
-			if !flagJSON {
-				fmt.Fprintln(os.Stderr, "\nInterrupted.")
-			}
-			mapped := structuredExitError(130, "interrupted while submitting the request", "CLI_ERROR", "REQUEST_INTERRUPTED", "Retry the same request with --idempotency-key <same-value>.", true, 0)
-			mapped.idempotencyKey = retryResult.EffectiveKey
-			mapped.action = submissionRetryAction()
-			return mapped
+		interrupted := ctx.Err() != nil
+		if interrupted && !api.IsJobPersistenceFailure(resp) && !flagJSON {
+			fmt.Fprintln(os.Stderr, "\nInterrupted.")
 		}
-		return classifyAPIErrorWithCredential(err, status, retryResult.EffectiveKey, resolved.APIKey)
+		mapped := classifySubmissionFailure(retryResult, interrupted, resolved.APIKey, "interrupted while submitting the request")
+		if mapped.reason == "REQUEST_INTERRUPTED" {
+			mapped.action = submissionRetryAction()
+		}
+		return mapped
 	}
 	spin.Stop()
 
@@ -454,15 +453,11 @@ func handleCompletedWithFreshRetry(ctx context.Context, client *api.Client, req 
 	}, api.GenerateNew())
 	freshResp, status, freshErr := freshRetryResult.Response, freshRetryResult.Status, freshRetryResult.Err
 	if freshErr != nil {
-		if ctx.Err() != nil {
-			if !flagJSON {
-				fmt.Fprintln(os.Stderr, "\nInterrupted.")
-			}
-			mapped := structuredExitError(130, "interrupted while retrying the request", "CLI_ERROR", "REQUEST_INTERRUPTED", "Retry the same request with --idempotency-key <same-value>.", true, 0)
-			mapped.idempotencyKey = freshRetryResult.EffectiveKey
-			return mapped
+		interrupted := ctx.Err() != nil
+		if interrupted && !api.IsJobPersistenceFailure(freshResp) && !flagJSON {
+			fmt.Fprintln(os.Stderr, "\nInterrupted.")
 		}
-		return classifyAPIErrorWithCredential(freshErr, status, freshRetryResult.EffectiveKey, resolved.APIKey)
+		return classifySubmissionFailure(freshRetryResult, interrupted, resolved.APIKey, "interrupted while retrying the request")
 	}
 
 	if freshResp.JobID != "" {
@@ -720,6 +715,7 @@ type exitError struct {
 	nextAction        string
 	action            *api.CLIAction
 	idempotencyKey    string
+	details           map[string]any
 }
 
 func (e *exitError) Error() string { return e.msg }
@@ -740,6 +736,9 @@ func handleAPIErrorWithCredential(err error, status int, credential string) erro
 func classifyTerminalResponse(resp *api.TTSResponse, jobID string) *exitError {
 	if resp == nil {
 		return structuredExitError(1, "TTS generation failed", "CLI_ERROR", "SERVICE_ERROR", "Retry the same request with --idempotency-key <same-value>.", true, 0)
+	}
+	if api.IsJobPersistenceFailure(resp) {
+		return classifyJobPersistenceFailure(resp)
 	}
 	status := 200
 	if resp.Status == "expired" {

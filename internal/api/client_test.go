@@ -1062,6 +1062,30 @@ func TestWithRetryResultReportsRotatedKeyOnSuccessfulRetry(t *testing.T) {
 	}
 }
 
+func TestWithRetryResultStopsAfterJobPersistenceFailure(t *testing.T) {
+	var calls int
+	const persistenceFailure = "Job persistence failed. Do NOT retry with the same Idempotency-Key. Contact support with request_id. provider details. Use a new Idempotency-Key."
+	result := WithRetryResult(context.Background(), RetryConfig{MaxRetries: 3, BaseDelay: time.Millisecond, MaxDelay: 10 * time.Millisecond}, func(key string) (*TTSResponse, int, error) {
+		calls++
+		if key != "original-key" {
+			t.Fatalf("request %d used key %q, want original-key", calls, key)
+		}
+		response := TTSResponse{
+			Success: false,
+			Error:   &APIError{Code: ErrInternalError, Message: persistenceFailure},
+			Meta:    &Meta{RequestID: "11111111-1111-4111-8111-111111111111"},
+		}
+		return &response, http.StatusInternalServerError, &APIResponseError{StatusCode: http.StatusInternalServerError, Response: response}
+	}, "original-key")
+
+	if calls != 1 {
+		t.Fatalf("submitted %d times, want exactly once", calls)
+	}
+	if result.Err == nil || result.EffectiveKey != "original-key" {
+		t.Fatalf("result = %#v, want original API error and original key", result)
+	}
+}
+
 func TestRetryContextCancellation(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(500)
