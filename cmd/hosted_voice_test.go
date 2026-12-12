@@ -41,3 +41,43 @@ func TestEnglishSubmissionUsesOnlyTheDeployedInventory(t *testing.T) {
 		}
 	}
 }
+
+func TestMultilingualSubmissionRespectsLanguageIntentAndNamedVoices(t *testing.T) {
+	previous := liveCatalog
+	t.Cleanup(func() { liveCatalog = previous })
+	minSpeed, maxSpeed := 0.7, 1.5
+	phonon := api.Voice{ID: api.PhononDefault, MinSpeed: &minSpeed, MaxSpeed: &maxSpeed}
+	liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
+		return &api.HostedCatalog{English: api.EnglishNano, LanguageDefaults: map[string]api.Voice{"it": phonon, "no": phonon}}, nil
+	}
+	for _, test := range []struct {
+		lang, voice string
+		implicit    bool
+		speed       float64
+		want        string
+		ok          bool
+	}{
+		{"it", "st_m1", true, 1.2, "", true}, {"no", "st_m1", true, 1.2, "", true}, {"uk", "st_m1", true, 1.2, "", true},
+		{"it", "st_f2", false, 1.2, "st_f2", true}, {"no", "st_m1", false, 1.2, "", false},
+		{"it", api.PhononDefault, false, 1.2, api.PhononDefault, true}, {"no", api.PhononDefault, false, 1.2, api.PhononDefault, true},
+		{"uk", api.PhononDefault, false, 1.2, "", false}, {"en", api.PhononDefault, false, 1.2, "", false},
+		{"it", api.PhononDefault, false, 0.5, "", false}, {"zz", "st_m1", true, 1.2, "", false},
+	} {
+		v, lang, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, test.voice, test.lang, test.speed, test.implicit)
+		if (err == nil) != test.ok || v != test.want || test.ok && lang != test.lang {
+			t.Errorf("%+v -> %q %q %v", test, v, lang, err)
+		}
+	}
+}
+
+func TestMultilingualDefaultBeforeCatalogExtension(t *testing.T) {
+	previous := liveCatalog
+	t.Cleanup(func() { liveCatalog = previous })
+	liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
+		return &api.HostedCatalog{English: api.EnglishNano}, nil
+	}
+	selected, lang, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, "st_m1", "it", 1.2, true)
+	if err != nil || selected != "st_m1" || lang != "it" {
+		t.Fatalf("legacy request: %q/%q %v", selected, lang, err)
+	}
+}

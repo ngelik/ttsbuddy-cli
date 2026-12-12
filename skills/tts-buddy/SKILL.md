@@ -544,7 +544,7 @@ Missing metadata means unknown, not unsupported or unlimited. If filtering
 returns no voices, broaden the filter or consult the catalog; do not invent
 an ID.
 
-Use the English IDs returned by live discovery. A complete pre-cutover inventory reports ten Supertonic styles. After activation it reports 28 canonical Nano speakers, including British Emma as `nano:bf_emma`. A paused or unavailable catalog stops new English requests. Other supported languages continue to use Supertonic.
+Use the English IDs returned by live discovery. A complete pre-cutover inventory reports ten Supertonic styles. After activation it reports 28 canonical Nano speakers, including British Emma as `nano:bf_emma`. A paused or unavailable catalog stops new English requests. For other languages, select the deployed default with `ttsbuddy voices --language it --recommended --json`. A language with an enabled Phonon checkpoint lists `phonon:default`. An explicitly selected named Supertonic style stays on Supertonic.
 Set voice, language, and speed explicitly when reproducibility matters.
 `speak` resolves flags, environment, local configuration, then built-in defaults
 (the deployed English default, speed `1.2`). `web` sends voice, language, and speed only when

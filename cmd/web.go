@@ -97,8 +97,14 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 			return &exitError{code: 2, msg: fmt.Sprintf("invalid language code: %s", speakLanguage)}
 		}
 		identityLanguage = reqLanguage
-		if !api.IsRetainedLanguageCode(reqLanguage) && !isEnglishLanguage(reqLanguage) {
-			return &exitError{code: 2, msg: "selected language is no longer available; choose a supported language from ttsbuddy voices --all"}
+		if !voiceExplicit && !api.IsRetainedLanguageCode(reqLanguage) && !isEnglishLanguage(reqLanguage) {
+			deployed, err := languageDefaultForSubmission(cmd.Context(), resolved.TTSAPIBaseURL, reqLanguage)
+			if err != nil {
+				return err
+			}
+			if deployed == nil {
+				return &exitError{code: 2, msg: "selected language is no longer available; choose a supported language from ttsbuddy voices --all"}
+			}
 		}
 	}
 	if speedExplicit {

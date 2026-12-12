@@ -3,8 +3,12 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"math"
+	"regexp"
 	"strings"
 )
+
+var catalogLanguageCode = regexp.MustCompile(`^[a-z]{2}$`)
 
 type EnglishMode string
 
@@ -15,16 +19,18 @@ const (
 )
 
 type HostedCatalog struct {
-	English EnglishMode
-	Voices  []Voice
+	English          EnglishMode
+	Voices           []Voice
+	LanguageDefaults map[string]Voice
 }
 
 // The runner publishes a complete inventory. A partial transition must never
 // authorize an English job, so classify only the three supported inventories.
 func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	var envelope struct {
-		Voices json.RawMessage `json:"voices"`
-		Total  *int            `json:"total_count"`
+		Voices           json.RawMessage  `json:"voices"`
+		Total            *int             `json:"total_count"`
+		LanguageDefaults map[string]Voice `json:"language_defaults"`
 	}
 	rows := raw
 	if json.Unmarshal(raw, &envelope) == nil {
@@ -68,7 +74,7 @@ func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 			nano++
 			continue
 		}
-		if p.Engine != supertonicEngine {
+		if p.Engine != supertonicEngine || canonicalSupertonicVoiceID(id) == "" {
 			return nil, invalid
 		}
 		members := map[string]bool{}
@@ -110,7 +116,35 @@ func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &HostedCatalog{English: mode, Voices: append(voices, legacy...)}, nil
+	voices = append(voices, legacy...)
+	var defaults map[string]Voice
+	if envelope.LanguageDefaults != nil {
+		defaults = make(map[string]Voice)
+	}
+	for lang, v := range envelope.LanguageDefaults {
+		// Allow a future engine to coexist with a client that does not support it.
+		if v.Engine != "phonon" {
+			continue
+		}
+		if v.ID != PhononDefault || !catalogLanguageCode.MatchString(lang) || lang == "en" ||
+			(v.LanguageCode != "" && v.LanguageCode != lang) || strings.TrimSpace(v.Name) == "" ||
+			v.MinSpeed == nil || v.MaxSpeed == nil || v.RecommendedSpeed == nil {
+			return nil, invalid
+		}
+		// The hosted API may also advertise speeds outside the public CLI range.
+		minimum, maximum := math.Max(AcceptedSpeedMin, *v.MinSpeed), math.Min(AcceptedSpeedMax, *v.MaxSpeed)
+		if *v.MinSpeed <= 0 || *v.RecommendedSpeed < minimum || *v.RecommendedSpeed > maximum {
+			return nil, invalid
+		}
+		v.MinSpeed, v.MaxSpeed = &minimum, &maximum
+		v.LanguageCode, v.Language = lang, languageName(lang)
+		if lang == "no" {
+			v.Language = "Norwegian"
+		}
+		defaults[lang] = v
+		voices = append(voices, v)
+	}
+	return &HostedCatalog{English: mode, Voices: voices, LanguageDefaults: defaults}, nil
 }
 
 func legacyEnglishStyle(id string) Voice {

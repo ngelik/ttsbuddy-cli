@@ -1291,7 +1291,7 @@ func TestSpeakDefaultedAndSavedVoiceDistinguished(t *testing.T) {
 		args            []string
 		voice, language string
 	}{
-		{nil, "nano:af_heart", "en"}, {[]string{"--language", "de"}, "st_m1", "de"},
+		{nil, "nano:af_heart", "en"}, {[]string{"--language", "de"}, "", "de"},
 		{[]string{"--voice", "nano:bf_emma", "--language", "en-GB"}, "nano:bf_emma", "en"},
 	} {
 		args := append([]string{"speak", "test", "--no-download"}, tc.args...)
