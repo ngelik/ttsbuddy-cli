@@ -2,15 +2,24 @@
 
 This native Hermes provider invokes the installed TTS Buddy CLI for authentication, submission, polling, and MP3 downloads. The CLI sends synthesis text to the TTS Buddy API and uses the account's available usage quota; each synthesis is marked with the `agent` execution context. The plugin does not install software, log in, or purchase plans. Account deletion forwarding requires TTS Buddy CLI 0.16.0 or newer. The minimum Hermes version is 0.21.7.
 
+## What changed in 0.2.2
+
+- Browse voices offline. Changing the profile language reuses the bundled catalog. Replacing the CLI reloads it on the next lookup.
+- Select Norwegian speakers and see language-specific names for multilingual style IDs. Existing settings, voice preferences and credentials stay in place.
+- Overlapping calls to the same MP3 destination on one provider instance stop before a second submission. Another destination is a separate request, even with identical text.
+- Recovery checks the returned job ID before saving the MP3. If the service cannot confirm a job was saved, stop and contact support.
+
 ## Install
 
-Run this on the machine that runs Hermes:
+Use Hermes 0.21.7 or newer and [TTS Buddy CLI 0.21.2](https://github.com/ngelik/ttsbuddy-cli/releases/tag/v0.21.2) on the machine that runs Hermes. Check the [installation guide](https://www.ttsbuddy.com/docs/developers/hermes-plugin) for the exact 0.2.2 commit while the catalog update is in review. Once the catalog lists 0.2.2, install by name.
 
 ```bash
-hermes plugins install ngelik/ttsbuddy-cli/plugins/hermes-ttsbuddy --enable
+ttsbuddy --version
+hermes plugins install ttsbuddy --enable
+hermes plugins doctor ttsbuddy
 ```
 
-For a reproducible install, add `--ref <full-40-character-commit-sha>`. Hermes accepts an exact commit SHA for `--ref`, not a branch name or tag. Install the TTS Buddy CLI separately and make it available to the Hermes process.
+For a catalog installation, use `hermes plugins update ttsbuddy` when the new entry appears. For a pinned install, run `hermes plugins install ngelik/ttsbuddy-cli/plugins/hermes-ttsbuddy --ref <full-40-character-commit-sha> --enable` with the reviewed SHA. Add `--force` to replace a previous installation after backing up any local plugin edits. Restart Hermes and run the doctor check again. An expired or revoked credential must be renewed separately.
 
 The default plugin directory is `~/.hermes/plugins/ttsbuddy/` (or `$HERMES_HOME/plugins/ttsbuddy/`). With a remote Hermes backend, install the plugin and CLI on that remote host. Paths passed to the provider refer to files on the host executing Hermes.
 
@@ -59,6 +68,12 @@ Choose one credential route for the active profile:
 - **Existing CLI login:** set `cli_config_dir` to the absolute directory containing the CLI configuration you selected. The plugin passes that directory to the CLI and never opens credential files.
 
 If both are configured, the profile secret takes precedence. The plugin resolves the current profile settings and secret for each call. It removes inherited `TTSBUDDY_*` variables from the CLI child environment so ambient endpoint, key, and config overrides cannot redirect the request.
+
+## Requests and account allowance
+
+The picker runs `ttsbuddy --json voices --offline`. Readiness uses local `doctor` checks. Neither validates credentials online. An empty picker can mean an old CLI or an incompatible language setting. Update the CLI or clear the filter to see all languages.
+
+Each speech call runs one `speak` process with a fresh idempotency key. CLI 0.21.2 checks the live voice catalog before submission, polls only pending jobs, and downloads completed audio. New synthesis uses account allowance. Transport retries are handled by the CLI. A second speech call can create another billable job. Use recovery instead when a download fails or a link expires.
 
 ## Audio and recovery
 

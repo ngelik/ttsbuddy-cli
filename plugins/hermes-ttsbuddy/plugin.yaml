@@ -1,5 +1,5 @@
 name: ttsbuddy
-version: 0.2.1
+version: 0.2.2
 description: "TTS provider and terminal account deletion delegated to the TTS Buddy CLI"
 requires_hermes: ">=0.21.7"
 provides_tools:

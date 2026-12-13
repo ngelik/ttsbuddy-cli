@@ -9,6 +9,8 @@ import importlib.util
 import os
 import tempfile
 import textwrap
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -187,7 +189,7 @@ if "download" in argv:
     payload = {
         "success": True,
         "status": "completed",
-        "job_id": job_id,
+        "job_id": "job_other" if mode == "swapped" else job_id,
         "audio": {"format": "mp3", "voice": "st_m1"},
         "download": {
             "path": reported_path,
@@ -721,6 +723,114 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("--offline", voice_argv)
         self.assertNotIn("TTSBUDDY_API_KEY", calls[1]["env"])
 
+    def test_cache_tracks_binary_replacement_and_path_changes(self):
+        with self._call_env():
+            original = self.provider.list_voices()
+            self.assertTrue(original)
+            self.provider.list_voices()[0]["display"] = "mutated"
+            self.assertEqual(self.provider.list_voices(), original)
+            self.assertEqual(len(self._calls()), 1)
+            replacement = self.root / "replacement"
+            replacement.write_text(FAKE_CLI.replace("Liam", "Leo"))
+            replacement.chmod(0o755)
+            replacement.replace(self.cli)
+            self.assertEqual(self.provider.list_voices()[0]["display"], "Leo")
+            replacement.write_text(FAKE_CLI)
+            replacement.chmod(0o755)
+            self.settings["cli_path"] = str(replacement)
+            self.assertEqual(self.provider.list_voices(), original)
+        self.assertEqual([c["argv"] for c in self._calls()], [["--json", "voices", "--offline"]] * 3)
+
+    def test_concurrent_picker_misses_share_a_single_offline_read(self):
+        with self._call_env(), ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: self.provider.list_voices(), range(100)))
+        self.assertTrue(results[0])
+        self.assertTrue(all(rows == results[0] for rows in results))
+        self.assertEqual([c["argv"] for c in self._calls()], [["--json", "voices", "--offline"]])
+
+    def test_shared_style_ids_and_language_filters_reuse_catalog(self):
+        rows = [{"id": "st_f1", "name": name, "language_code": code}
+                for name, code in [("Mia", "hr"), ("Anna", "hu"), ("Anna", "hu")]]
+        result = provider_module._CommandResult(0, json.dumps(rows))
+        with mock.patch.object(self.provider, "_run_cli", return_value=result) as run:
+            self.assertEqual([r["display"] for r in self.provider.list_voices()], ["Mia", "Anna"])
+            for code, name in [("hr", "Mia"), ("hu", "Anna")] * 25:
+                self.settings["language"] = code
+                self.assertEqual(self.provider.list_voices(), [{"id": "st_f1", "display": name}])
+            run.assert_called_once()
+
+    def test_failed_offline_lookup_never_falls_back_online(self):
+        with mock.patch.object(self.provider, "_run_cli", return_value=provider_module._CommandResult(1, "")) as run:
+            self.assertEqual(self.provider.list_voices(), [])
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][1:], ["--json", "voices", "--offline"])
+
+    def test_overlapping_synthesis_for_same_output_stops_before_second_submission(self):
+        started, finish = threading.Event(), threading.Event()
+        run_cli = self.provider._run_cli
+
+        def delayed(*args, **kwargs):
+            started.set()
+            self.assertTrue(finish.wait(10))
+            return run_cli(*args, **kwargs)
+
+        def first():
+            with profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+                return self._synthesize()
+
+        with self._call_env(), ThreadPoolExecutor(max_workers=1) as pool, mock.patch.object(
+            self.provider, "_run_cli", side_effect=delayed
+        ):
+            future = pool.submit(first)
+            try:
+                self.assertTrue(started.wait(10))
+                with self.assertRaises(TTSBuddyError) as caught:
+                    first()
+                self.assertEqual(caught.exception.code, "OUTPUT_IN_USE")
+            finally:
+                finish.set()
+            self.assertTrue(Path(future.result()).exists())
+            with profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+                self._synthesize(path=self.root / "repeat.mp3")
+        calls = self._calls()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len({c["argv"][c["argv"].index("--idempotency-key") + 1] for c in calls}), 2)
+
+    def test_recovery_rejects_swapped_job_even_with_older_cli(self):
+        with self._call_env(FAKE_MODE="swapped"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+            target = self.root / "wrong.mp3"
+            with self.assertRaises(TTSBuddyError) as caught:
+                self.provider.recover_job("job_requested", str(target))
+            self.assertEqual(caught.exception.code, "JOB_ID_MISMATCH")
+            self.assertEqual(caught.exception.job_id, "job_requested")
+            self.assertNotIn("job_other", str(caught.exception))
+            self.assertFalse(target.exists())
+            self.assertEqual(list(self.root.glob(".ttsbuddy-hermes-*")), [])
+
+    def test_rejected_poll_retains_the_accepted_job_for_explicit_recovery(self):
+        details = {"reason": "SESSION_REJECTED", "action": {"type": "authenticate"},
+                   "details": {"job_id": "accepted-123"}}
+        error = self.provider._error_from_payload({"error": details})
+        self.assertEqual(error.code, "INVALID_KEY")
+        self.assertEqual(error.job_id, "accepted-123")
+        self.assertIn("api_key", str(error))
+        self.assertIn("ttsbuddy_recover", str(error))
+        details["details"]["job_id"] = "invalid/path"
+        self.assertIsNone(self.provider._error_from_payload({"error": details}).job_id)
+
+    def test_cli_reason_preserves_stop_instructions_and_expiry(self):
+        for reason, guidance in [("JOB_PERSISTENCE_FAILED", "Do not retry"),
+                                 ("NEW_REQUEST_REQUIRED", "Check the previous attempt"),
+                                 ("SESSION_EXPIRED", "api_key")]:
+            details = {"code": "CLI_ERROR", "reason": reason, "message": "private", "next_action": "secret"}
+            if reason != "SESSION_EXPIRED":
+                details["server_code"] = "INTERNAL_ERROR"
+            error = self.provider._error_from_payload({"error": details})
+            self.assertEqual(error.code, reason)
+            self.assertIn(guidance, str(error))
+            self.assertNotIn("private", str(error))
+            self.assertNotIn("next_action", str(error))
+
     def test_supported_language_setting_is_used_for_current_voice_choices(self):
         self.ctx.settings["language"] = "fr"
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
@@ -849,7 +959,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_hermes_failed_dispatch_preserves_preexisting_output(self):
         from tools import tts_tool
-        import tools.tts_tool_plugins as tts_tool_plugins
+        tts_tool_plugins = importlib.import_module(tts_tool._dispatch_to_plugin_provider.__module__)
 
         target = self.root / "existing.mp3"
         original = b"preexisting user file"
