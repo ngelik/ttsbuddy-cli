@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -104,11 +105,9 @@ func TestCuratedVoices(t *testing.T) {
 		if v.Accent == "" || v.Engine != "hosted" {
 			t.Fatalf("missing neutral English metadata: %+v", v)
 		}
-		if v.ID == "voice:en-us-heart" && v.PreviewURL != "https://www.ttsbuddy.com/audio/voices/heart.mp3" {
-			t.Fatalf("Heart preview URL = %q", v.PreviewURL)
-		}
-		if v.ID != "voice:en-us-heart" && v.PreviewURL != "" {
-			t.Fatalf("unexpected English preview URL for %s: %q", v.ID, v.PreviewURL)
+		want := "https://www.ttsbuddy.com/audio/voices/" + strings.ToLower(v.Name) + ".mp3"
+		if v.PreviewURL != want {
+			t.Fatalf("preview for %s = %q, want %q", v.ID, v.PreviewURL, want)
 		}
 	}
 	foundFrenchM1 := false

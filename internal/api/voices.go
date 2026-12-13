@@ -163,9 +163,7 @@ func buildEnglishVoices() (map[string]Voice, map[string]englishVoiceSpec) {
 			ID: id, Name: spec.name, Gender: gender, Language: language,
 			LanguageCode: "en", LocaleCode: spec.locale, Engine: "hosted", Accent: accent,
 		}
-		if spec.name == "Heart" && spec.locale == "en-us" {
-			voice.PreviewURL = "https://www.ttsbuddy.com/audio/voices/heart.mp3"
-		}
+		voice.PreviewURL = "https://www.ttsbuddy.com/audio/voices/" + publicName + ".mp3"
 		byID[id] = voice
 		bySuffix[spec.wireSuffix] = spec
 	}
