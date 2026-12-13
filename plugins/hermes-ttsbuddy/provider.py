@@ -11,6 +11,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import unicodedata
 import uuid
 from contextlib import contextmanager
@@ -88,7 +89,10 @@ class TTSBuddyProvider(TTSProvider):
         # Keep the Hermes context, not resolved settings or credentials. Hermes can dispatch
         # the same plugin code under multiple profile scopes in one process.
         self._ctx = ctx
-        self._voice_catalog_cache: dict[str, list[dict[str, Any]]] = {}
+        self._catalog_lock = threading.Lock()
+        self._voice_catalog_cache: dict[str, tuple[tuple[int, ...], list[dict[str, Any]]]] = {}
+        self._output_lock = threading.Lock()
+        self._active_outputs: set[Path] = set()
 
     @property
     def name(self) -> str:
@@ -158,15 +162,21 @@ class TTSBuddyProvider(TTSProvider):
             if voices is None:
                 return []
             mapped: list[dict[str, Any]] = []
-            seen: set[str] = set()
+            language = self._selected_language({})
+            seen: set[tuple[str, str]] = set()
             for voice in voices:
                 public_id = _public_voice_id(voice)
-                if not public_id or public_id in seen:
+                if not public_id:
                     continue
                 code = _voice_language_code(voice)
-                if code not in _RETAINED_LANGUAGES:
+                # Style IDs are shared by several languages with different names.
+                if (public_id, code) in seen:
                     continue
-                seen.add(public_id)
+                if language and code != language.split("-", 1)[0]:
+                    continue
+                if language in ("en-us", "en-gb") and _english_voice_locale(voice) != language:
+                    continue
+                seen.add((public_id, code))
                 entry: dict[str, Any] = {
                     "id": public_id,
                     "display": voice.get("name") if isinstance(voice.get("name"), str) and voice["name"] else public_id,
@@ -182,24 +192,46 @@ class TTSBuddyProvider(TTSProvider):
 
     def _offline_voices(self, executable: str) -> Optional[list[dict[str, Any]]]:
         """Read and cache the selected binary's bundled catalog, without network access."""
-        if executable in self._voice_catalog_cache:
-            return self._voice_catalog_cache[executable]
+        with self._catalog_lock:
+            try:
+                info = os.stat(executable)
+                identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                cached = self._voice_catalog_cache.get(executable)
+                if cached and cached[0] == identity:
+                    return cached[1]
+                result = self._run_cli(
+                    [executable, "--json", "voices", "--offline"],
+                    env=self._child_env(None),
+                    timeout=5,
+                )
+                if result.returncode != 0:
+                    return None
+                payload = self._parse_json(result.stdout)
+                if not isinstance(payload, list):
+                    return None
+                voices = [voice for voice in payload if isinstance(voice, dict)]
+                if voices:
+                    self._voice_catalog_cache[executable] = (identity, voices)
+                return voices
+            except Exception:
+                return None
+
+    @contextmanager
+    def _reserve_output(self, path: Path) -> Iterator[None]:
+        """Reject overlapping calls for one destination before spending quota."""
+        target = path.parent.resolve() / path.name
+        with self._output_lock:
+            if target in self._active_outputs:
+                raise TTSBuddyError("This MP3 output is already in use. Wait for the existing request.",
+                                    code="OUTPUT_IN_USE")
+            if os.path.lexists(target):
+                raise TTSBuddyError("The MP3 output path already exists. No file was overwritten.", code="OUTPUT_EXISTS")
+            self._active_outputs.add(target)
         try:
-            result = self._run_cli(
-                [executable, "--json", "voices", "--offline"],
-                env=self._child_env(None),
-                timeout=5,
-            )
-            if result.returncode != 0:
-                return None
-            payload = self._parse_json(result.stdout)
-            if not isinstance(payload, list):
-                return None
-            voices = [voice for voice in payload if isinstance(voice, dict)]
-            self._voice_catalog_cache[executable] = voices
-            return voices
-        except Exception:
-            return None
+            yield
+        finally:
+            with self._output_lock:
+                self._active_outputs.remove(target)
 
     def _resolve_voice_selection(
         self,
@@ -286,8 +318,6 @@ class TTSBuddyProvider(TTSProvider):
 
         request_key = str(uuid.uuid4())
         final_path = self._validated_output_mp3_path(output_path)
-        if os.path.lexists(final_path):
-            raise TTSBuddyError("The MP3 output path already exists; no file was overwritten.", code="OUTPUT_EXISTS")
         if not final_path.parent.is_dir():
             raise TTSBuddyError("The MP3 output directory is unavailable.", code="OUTPUT_DIRECTORY_UNAVAILABLE")
 
@@ -317,7 +347,9 @@ class TTSBuddyProvider(TTSProvider):
                 cli_voice, language = self._resolve_voice_selection(executable, selected_voice, language)
             selected_speed = self._validated_speed(speed)
 
-            with tempfile.TemporaryDirectory(prefix=".ttsbuddy-hermes-", dir=str(final_path.parent)) as staging_dir:
+            with self._reserve_output(final_path), tempfile.TemporaryDirectory(
+                prefix=".ttsbuddy-hermes-", dir=str(final_path.parent)
+            ) as staging_dir:
                 staged_audio = os.path.abspath(os.path.join(staging_dir, "audio.mp3"))
                 argv = [
                     executable,
@@ -428,8 +460,6 @@ class TTSBuddyProvider(TTSProvider):
         if not isinstance(job_id, str) or not _SAFE_JOB_ID.fullmatch(job_id):
             raise TTSBuddyError("Provide the exact job ID returned by TTS Buddy.", code="JOB_ID_REQUIRED")
         final_path = self._validated_output_mp3_path(output_path)
-        if os.path.lexists(final_path):
-            raise TTSBuddyError("The MP3 output path already exists; no file was overwritten.", code="OUTPUT_EXISTS")
         if not final_path.parent.is_dir():
             raise TTSBuddyError("The MP3 output directory is unavailable.", code="OUTPUT_DIRECTORY_UNAVAILABLE")
 
@@ -449,7 +479,9 @@ class TTSBuddyProvider(TTSProvider):
         if poll_seconds is None:
             raise TTSBuddyError("poll_timeout_seconds must be an integer from 30 through 1800.", code="INVALID_TIMEOUT")
 
-        with tempfile.TemporaryDirectory(prefix=".ttsbuddy-hermes-recover-", dir=str(final_path.parent)) as staging_dir:
+        with self._reserve_output(final_path), tempfile.TemporaryDirectory(
+            prefix=".ttsbuddy-hermes-recover-", dir=str(final_path.parent)
+        ) as staging_dir:
             staged_audio = os.path.abspath(os.path.join(staging_dir, "audio.mp3"))
             try:
                 with self._cli_config_dir(route) as config_dir:
@@ -612,6 +644,8 @@ class TTSBuddyProvider(TTSProvider):
             raise
         except Exception:
             raise TTSBuddyError("Hermes could not verify the requested output path.", code="OUTPUT_PATH_GUARD_FAILED") from None
+        if os.path.lexists(path):
+            raise TTSBuddyError("The MP3 output path already exists. No file was overwritten.", code="OUTPUT_EXISTS")
         return path
 
     @contextmanager
@@ -705,7 +739,13 @@ class TTSBuddyProvider(TTSProvider):
         request_key: Optional[str] = None,
         fallback_job_id: Optional[str] = None,
     ) -> None:
-        job_id = self._payload_job_id(payload) or fallback_job_id
+        job_id = self._payload_job_id(payload)
+        if fallback_job_id and job_id != fallback_job_id:
+            raise TTSBuddyError(
+                "The CLI could not verify the requested job. No recording was saved.",
+                code="JOB_ID_MISMATCH",
+                job_id=fallback_job_id,
+            )
         download = payload.get("download")
         audio = payload.get("audio")
         if not isinstance(download, dict):
@@ -773,7 +813,26 @@ class TTSBuddyProvider(TTSProvider):
         details = details if isinstance(details, dict) else {}
         code = _safe_code(details.get("code"), "CLI_FAILED")
         server_code = _safe_code(details.get("server_code"), "")
+        reason = _safe_code(details.get("reason"), "")
+        if reason == "NEW_REQUEST_REQUIRED":
+            return TTSBuddyError(
+                "The service requires a new request. Check the previous attempt before intentionally generating again.",
+                code=reason,
+            )
+        if reason == "JOB_PERSISTENCE_FAILED":
+            return TTSBuddyError(
+                "The service could not confirm the job was saved. Do not retry or rotate the key. "
+                "Contact support@ttsbuddy.com.",
+                code=reason,
+            )
+        if reason in {"SESSION_REJECTED", "AGENT_ACCESS_REJECTED"}:
+            server_code = "INVALID_KEY"
+        elif not server_code:
+            server_code = reason
         job_id = fallback_job_id or self._action_job_id(details.get("action")) or self._payload_job_id(payload)
+        context = details.get("details")
+        if not job_id and isinstance(context, dict):
+            job_id = self._payload_job_id(context)
         reported_key = details.get("idempotency_key")
         uncertain_codes = {"POLL_TIMEOUT", "POLL_INTERRUPTED", "REQUEST_INTERRUPTED", "DOWNLOAD_INTERRUPTED"}
         rejected_codes = {
@@ -906,6 +965,10 @@ def _friendly_error(code: str, server_code: str) -> str:
         return "TTS Buddy rate-limited the request. Wait before starting another request."
     if effective in ("POLL_TIMEOUT", "POLL_INTERRUPTED", "REQUEST_INTERRUPTED", "DOWNLOAD_INTERRUPTED"):
         return "TTS Buddy stopped waiting for this request; the hosted job may still be running."
+    if effective == "DOWNLOAD_FAILED":
+        return "The recording could not be downloaded. Do not submit the speech again."
+    if effective == "INVALID_RESPONSE":
+        return "The job response could not be verified. Check the existing request before submitting again."
     if effective == "TTS_PROVIDER_ERROR":
         return "TTS Buddy's speech provider could not complete this request."
     return f"TTS Buddy CLI could not complete the request ({effective})."

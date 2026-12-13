@@ -39,7 +39,7 @@ func structuredErrorPayload(err *exitError) api.CLIError {
 	payload := api.NewCLIErrorWithRecovery(code, err.msg, err.reason, err.nextAction, err.retryable, err.retryAfterSeconds)
 	payload.Error.ServerCode = err.serverCode
 	payload.Error.Action = err.action
-	payload.Error.HumanActionRequired = err.reason == "BROWSER_AUTH_REQUIRED" || err.reason == "PAYMENT_ACTION_REQUIRED" || err.reason == "PAYMENT_SETUP_REQUIRED" || err.reason == "BILLING_AUTHORIZATION_REQUIRED" || err.reason == "BILLING_MANUAL_REVIEW_REQUIRED" || err.reason == "JOB_PERSISTENCE_FAILED"
+	payload.Error.HumanActionRequired = err.reason == "BROWSER_AUTH_REQUIRED" || err.reason == "PAYMENT_ACTION_REQUIRED" || err.reason == "PAYMENT_SETUP_REQUIRED" || err.reason == "BILLING_AUTHORIZATION_REQUIRED" || err.reason == "BILLING_MANUAL_REVIEW_REQUIRED" || err.reason == "JOB_PERSISTENCE_FAILED" || err.reason == "NEW_REQUEST_REQUIRED"
 	payload.Error.IdempotencyKey = err.idempotencyKey
 	payload.Error.Details = err.details
 	return payload
@@ -397,6 +397,17 @@ func classifySubmissionFailure(result api.RetryResult, interrupted bool, credent
 	// preserve the server's do-not-retry instruction and support request ID.
 	if api.IsJobPersistenceFailure(result.Response) {
 		return classifyAPIErrorWithCredential(result.Err, result.Status, result.EffectiveKey, credential)
+	}
+	// A new identity is a separate, potentially billable submission. Do not
+	// expose an automatic retry action, even if cancellation raced the response.
+	if result.RotationBlocked {
+		mapped := classifyAPIErrorWithCredential(result.Err, result.Status, "", credential)
+		mapped.reason = "NEW_REQUEST_REQUIRED"
+		mapped.msg = "Submission stopped. Check the original request before starting a new billable job."
+		mapped.nextAction = "Only for an intentional new submission, use a fresh idempotency key."
+		mapped.action = nil
+		mapped.retryable = false
+		return mapped
 	}
 	if interrupted {
 		if interruptMessage == "" {

@@ -1279,6 +1279,17 @@ func TestSpeakPollPermanentError(t *testing.T) {
 	assertExitCode(t, r, 1)
 	// Should fail fast, not spin for 30s
 	assertContains(t, r.Stderr, "API key", "stderr")
+
+	r = runCLI(t, envForTest(home, apiSrv, "ttsb_test_key"), "speak", "hello", "--json", "--timeout", "30s")
+	assertExitCode(t, r, 1)
+	var result api.CLIError
+	if err := json.Unmarshal([]byte(r.Stdout), &result); err != nil {
+		t.Fatal(err)
+	}
+	e := result.Error
+	if e.Action == nil || e.Action.Type != "authenticate" || e.Details["job_id"] != "perm-job" || e.Retryable {
+		t.Fatalf("expected authentication first with the original job ID: %#v", e)
+	}
 }
 
 func TestSpeakQuietMode(t *testing.T) {

@@ -185,7 +185,7 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 		submitSpin.Start("Submitting webpage TTS request...")
 	}
 
-	retryResult := api.WithRetryResult(ctx, api.DefaultRetryConfig(), func(key string) (*api.TTSResponse, int, error) {
+	retryResult := api.WithRetryResult(ctx, submissionRetryConfig(), func(key string) (*api.TTSResponse, int, error) {
 		return client.Speak(ctx, req, key)
 	}, idemKey)
 	resp, status, err := retryResult.Response, retryResult.Status, retryResult.Err

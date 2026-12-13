@@ -10,9 +10,10 @@ import (
 
 // RetryConfig controls retry behavior.
 type RetryConfig struct {
-	MaxRetries int
-	BaseDelay  time.Duration
-	MaxDelay   time.Duration
+	MaxRetries  int
+	BaseDelay   time.Duration
+	MaxDelay    time.Duration
+	PreserveKey bool // Caller supplied an identity that must never be rotated automatically.
 }
 
 // DefaultRetryConfig returns the standard retry configuration.
@@ -33,16 +34,17 @@ type SpeakFunc func(idempotencyKey string) (*TTSResponse, int, error)
 // rotation, the last-sent key remains the safe identity to report for
 // ambiguous recovery.
 type RetryResult struct {
-	Response     *TTSResponse
-	Status       int
-	Err          error
-	EffectiveKey string
+	Response        *TTSResponse
+	Status          int
+	Err             error
+	EffectiveKey    string
+	RotationBlocked bool // The server requires a new identity but the caller pinned the key.
 }
 
 // WithRetry executes fn with retry logic.
-// - On 429: waits Retry-After seconds, retries with same key.
+// - On 429: waits a positive Retry-After delay or uses bounded backoff.
 // - On retryable 5xx: backoff with jitter, retries with same or new key.
-// - If NeedsNewIdempotencyKey: generates a fresh key before retry.
+// - If NeedsNewIdempotencyKey: stops for a caller-supplied key, otherwise rotates.
 // - On non-retryable errors: returns immediately.
 func WithRetry(ctx context.Context, cfg RetryConfig, fn SpeakFunc, initialKey string) (*TTSResponse, int, error) {
 	result := WithRetryResult(ctx, cfg, fn, initialKey)
@@ -93,18 +95,20 @@ func WithRetryResult(ctx context.Context, cfg RetryConfig, fn SpeakFunc, initial
 			return RetryResult{Response: resp, Status: status, Err: err, EffectiveKey: lastSentKey}
 		}
 
+		rotate := NeedsNewIdempotencyKey(apiErr.Response.Error)
+		if rotate && cfg.PreserveKey {
+			return RetryResult{Response: resp, Status: status, Err: err, EffectiveKey: lastSentKey, RotationBlocked: true}
+		}
 		if attempt >= cfg.MaxRetries {
 			return RetryResult{Response: resp, Status: status, Err: err, EffectiveKey: lastSentKey}
 		}
-
-		// Determine if we need a new idempotency key
-		if NeedsNewIdempotencyKey(apiErr.Response.Error) {
+		if rotate {
 			key = GenerateNew()
 		}
 
 		// Calculate wait time
 		var delay time.Duration
-		if resp != nil && resp.RetryAfterSeconds != nil {
+		if resp != nil && resp.RetryAfterSeconds != nil && *resp.RetryAfterSeconds > 0 {
 			seconds := *resp.RetryAfterSeconds
 			if cfg.MaxDelay > 0 && int64(seconds) > int64(cfg.MaxDelay/time.Second) {
 				return RetryResult{Response: resp, Status: status, Err: err, EffectiveKey: lastSentKey}

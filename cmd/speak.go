@@ -79,6 +79,12 @@ func init() {
 	rootCmd.AddCommand(speakCmd)
 }
 
+func submissionRetryConfig() api.RetryConfig {
+	cfg := api.DefaultRetryConfig()
+	cfg.PreserveKey = speakIdempotencyKey != ""
+	return cfg
+}
+
 func runSpeak(cmd *cobra.Command, args []string) error {
 	// 1. Use resolved config from root PersistentPreRunE, then apply speak-specific flags
 	resolved := resolvedCfg
@@ -190,7 +196,7 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 		spin.Start("Submitting TTS request...")
 	}
 
-	retryResult := api.WithRetryResult(ctx, api.DefaultRetryConfig(), func(key string) (*api.TTSResponse, int, error) {
+	retryResult := api.WithRetryResult(ctx, submissionRetryConfig(), func(key string) (*api.TTSResponse, int, error) {
 		return client.Speak(ctx, req, key)
 	}, idemKey)
 	resp, status, err := retryResult.Response, retryResult.Status, retryResult.Err
@@ -322,7 +328,16 @@ func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, in
 				// A permanent response is authoritative. Preserve classifier
 				// actions (for example authenticate/account/input correction)
 				// rather than replacing them with a known-job recovery command.
-				return handleAPIErrorWithCredential(err, pollStatus, resolved.APIKey)
+				mapped := classifyAPIErrorWithCredential(err, pollStatus, "", resolved.APIKey)
+				if pollStatus == http.StatusUnauthorized || pollStatus == http.StatusForbidden {
+					// Keep the accepted ID even when renewing access must come first.
+					// Never take it from a rejected response or the shared last-job file.
+					if mapped.details == nil {
+						mapped.details = make(map[string]any)
+					}
+					mapped.details["job_id"] = jobID
+				}
+				return mapped
 			}
 			stderrMsg("Status check failed (HTTP %d), retrying...\n", pollStatus)
 			delay, delayHint = nextStatusDelay(delay, resp)
@@ -710,10 +725,6 @@ func (e *exitError) Unwrap() error { return e.err }
 
 func handleAPIError(err error, status int) error {
 	return classifyAPIError(err, status)
-}
-
-func handleAPIErrorWithCredential(err error, status int, credential string) error {
-	return classifyAPIErrorWithCredential(err, status, "", credential)
 }
 
 // classifyTerminalResponse routes provider/job terminal states through the

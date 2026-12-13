@@ -142,6 +142,8 @@ Agent access is issued through the owner-approved [Auth.md flow](https://www.tts
 
 While a job is processing, the CLI backs off between status requests, even when the server returns a zero delay. Longer server waits take precedence. If a download fails, recover with `ttsbuddy download JOB_ID`. The CLI can refresh a stale link for the same job without starting a second generation.
 
+In source builds with the explicit-key retry fix, `speak` and `web` stop with `NEW_REQUEST_REQUIRED` if the service asks them to replace a supplied `--idempotency-key`. Check the previous attempt before starting a new billable request. A zero-second submission retry hint uses bounded backoff. If access is rejected while polling, renew access and recover the accepted job using `error.details.job_id`. The packaged CLI v0.21.2 predates these changes.
+
 For CLI builds containing the job-persistence fix, a `JOB_PERSISTENCE_FAILED` response stops automatic retries and key rotation. Do not submit it again with the same or a fresh idempotency key; contact [support@ttsbuddy.com](mailto:support@ttsbuddy.com) with the validated `request_id` shown in the error when available.
 
 **Login approval is not spending permission.** Production agent purchases require a separate owner grant for the exact monthly upgrade, completed payment setup, a current quote, and an explicit `billing upgrade` command. Exhausted quota, login, and synthesis retries never purchase a plan automatically. Follow the skill's billing procedure before any purchase or synthesis retry.
