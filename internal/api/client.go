@@ -34,9 +34,12 @@ func NewClient(apiURL, apiKey, version string) *Client {
 // NewClientWithExecutionContext creates an API client whose synthesis
 // requests carry the CLI's declared execution context.
 func NewClientWithExecutionContext(apiURL, apiKey, version, executionContext string) *Client {
+	if !strings.ContainsAny(apiURL, "?#") {
+		apiURL = strings.TrimRight(apiURL, "/")
+	}
 	return &Client{
 		httpClient:       newAPIHTTPClient(apiURL),
-		apiURL:           strings.TrimRight(apiURL, "/"),
+		apiURL:           apiURL,
 		apiKey:           apiKey,
 		version:          version,
 		executionContext: executionContext,
@@ -52,6 +55,15 @@ func newAPIHTTPClient(apiURL string) *http.Client {
 			}
 			if origin == nil || !sameOrigin(req.URL, origin) {
 				return fmt.Errorf("refusing cross-origin API redirect to %s", req.URL.Redacted())
+			}
+			// A status redirect may change the path, but never the requested job.
+			if via[0].Method == http.MethodGet {
+				if id := via[0].URL.Query().Get("id"); id != "" {
+					q, err := url.ParseQuery(req.URL.RawQuery)
+					if err != nil || len(q["id"]) != 1 || q.Get("id") != id {
+						return ErrJobIdentity
+					}
+				}
 			}
 			return nil
 		},
@@ -74,6 +86,47 @@ func sameOrigin(candidate, origin *url.URL) bool {
 		strings.EqualFold(candidate.Host, origin.Host)
 }
 
+var (
+	ErrJobEndpoint = errors.New("invalid job API endpoint")
+	ErrJobIdentity = errors.New("invalid job identity in API response")
+)
+
+// The configured endpoint may carry routing parameters, but the job ID
+// belongs to the operation. Never silently discard a malformed query.
+func (c *Client) jobEndpoint(jobID string) (string, error) {
+	u, err := url.Parse(c.apiURL)
+	if err != nil || u.Scheme == "" || u.Host == "" || strings.Contains(c.apiURL, "#") {
+		return "", ErrJobEndpoint
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || q.Has("id") {
+		return "", ErrJobEndpoint
+	}
+	if jobID != "" {
+		q.Set("id", jobID)
+		u.RawQuery = q.Encode()
+	}
+	return u.String(), nil
+}
+
+// POST establishes the ID. Every subsequent result must name that exact job,
+// including processing and terminal failures returned with HTTP 200.
+func parseJobResponse(resp *http.Response, requested string) (*TTSResponse, int, error) {
+	result, status, err := parseResponse(resp)
+	if err != nil {
+		var badType *json.UnmarshalTypeError
+		if errors.As(err, &badType) && badType.Field == "job_id" {
+			return nil, status, ErrJobIdentity
+		}
+		return result, status, err
+	}
+	if strings.TrimSpace(result.JobID) == "" || strings.HasPrefix(result.JobID, "-") ||
+		(requested != "" && result.JobID != requested) {
+		return nil, status, ErrJobIdentity
+	}
+	return result, status, nil
+}
+
 // Speak submits a TTS request. Returns the parsed response, HTTP status code, and any error.
 func (c *Client) Speak(ctx context.Context, req SpeakRequest, idempotencyKey string) (*TTSResponse, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -91,7 +144,11 @@ func (c *Client) Speak(ctx context.Context, req SpeakRequest, idempotencyKey str
 		return nil, 0, fmt.Errorf("marshaling request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiURL, bytes.NewReader(body))
+	endpoint, err := c.jobEndpoint("")
+	if err != nil {
+		return nil, 0, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, fmt.Errorf("creating request: %w", err)
 	}
@@ -109,7 +166,7 @@ func (c *Client) Speak(ctx context.Context, req SpeakRequest, idempotencyKey str
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	return parseResponse(resp)
+	return parseJobResponse(resp, "")
 }
 
 // GetStatus checks job status. Returns the parsed response and any error.
@@ -117,7 +174,13 @@ func (c *Client) GetStatus(ctx context.Context, jobID string) (*TTSResponse, int
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	reqURL := c.apiURL + "?id=" + url.QueryEscape(jobID)
+	if strings.TrimSpace(jobID) == "" {
+		return nil, 0, ErrJobIdentity
+	}
+	reqURL, err := c.jobEndpoint(jobID)
+	if err != nil {
+		return nil, 0, err
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("creating request: %w", err)
@@ -132,7 +195,7 @@ func (c *Client) GetStatus(ctx context.Context, jobID string) (*TTSResponse, int
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	return parseResponse(resp)
+	return parseJobResponse(resp, jobID)
 }
 
 // VerifyCredential performs the authenticated, read-only agent endpoint probe
@@ -143,7 +206,11 @@ func (c *Client) VerifyCredential(ctx context.Context) (*TTSResponse, int, error
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiURL, nil)
+	endpoint, err := c.jobEndpoint("")
+	if err != nil {
+		return nil, 0, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("creating credential verification request: %w", err)
 	}

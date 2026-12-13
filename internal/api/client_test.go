@@ -143,7 +143,7 @@ func TestSpeakCarriesDeclaredExecutionContext(t *testing.T) {
 		if body.ClientContext == nil || body.ClientContext.ExecutionContext != "agent_declared" {
 			t.Fatalf("client context = %#v", body.ClientContext)
 		}
-		_ = json.NewEncoder(w).Encode(TTSResponse{Success: true, Status: "completed"})
+		_ = json.NewEncoder(w).Encode(TTSResponse{Success: true, Status: "completed", JobID: "context-job"})
 	}))
 	defer srv.Close()
 

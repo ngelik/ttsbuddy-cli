@@ -215,7 +215,7 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 		return classifyTerminalResponse(resp, "")
 	case status == 202 || resp.Status == "processing":
 		renderTranslationMeta(resp)
-		return pollUntilComplete(ctx, client, resp, resolved, func(done *api.TTSResponse) error {
+		return pollUntilComplete(ctx, client, resp.JobID, resp.RetryAfterSeconds, resolved, func(done *api.TTSResponse) error {
 			return handleCompletedWithFreshRetry(ctx, client, req, done, resolved, false)
 		}, statusAction)
 	default:

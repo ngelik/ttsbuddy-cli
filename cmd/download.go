@@ -81,6 +81,9 @@ func runDownload(cmd *cobra.Command, args []string) error {
 
 	resp, status, err := client.GetStatus(ctx, jobID)
 	if err != nil {
+		if mapped := jobProtocolError(err, jobID, func(id string) *api.CLIAction { return downloadAction(id, downloadOutput) }); mapped != nil {
+			return mapped
+		}
 		if ctx.Err() != nil {
 			interrupted := structuredExitError(130, fmt.Sprintf("interrupted while checking job %s", jobID), "CLI_ERROR", "DOWNLOAD_INTERRUPTED", fmt.Sprintf("Resume with: ttsbuddy download %s", jobID), true, 0)
 			interrupted.action = downloadAction(jobID, downloadOutput)
@@ -101,7 +104,7 @@ func handleDownloadStatus(ctx context.Context, client *api.Client, resp *api.TTS
 	case "completed":
 		return runCompletedDownload(ctx, client, resp, resolved, jobID)
 	case "processing":
-		return pollUntilComplete(ctx, client, resp, resolved, func(done *api.TTSResponse) error {
+		return pollUntilComplete(ctx, client, jobID, resp.RetryAfterSeconds, resolved, func(done *api.TTSResponse) error {
 			return runCompletedDownload(ctx, client, done, resolved, jobID)
 		}, func(jobID string) *api.CLIAction { return downloadAction(jobID, downloadOutput) })
 	case "failed", "expired":

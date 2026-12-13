@@ -84,6 +84,9 @@ func runStatus(cmd *cobra.Command, args []string) error {
 func statusOnce(client *api.Client, jobID string, resolved *config.ResolvedConfig) error {
 	resp, _, err := client.GetStatus(context.Background(), jobID)
 	if err != nil {
+		if mapped := jobProtocolError(err, jobID, statusAction); mapped != nil {
+			return mapped
+		}
 		return handleStatusErrorWithCredential(err, jobID, resolved.APIKey)
 	}
 	return renderStatus(resp, jobID, resolved)
@@ -115,6 +118,9 @@ func statusPoll(client *api.Client, jobID string, resolved *config.ResolvedConfi
 		}
 		resp, pollStatus, err := client.GetStatus(ctx, jobID)
 		if err != nil {
+			if mapped := jobProtocolError(err, jobID, statusAction); mapped != nil {
+				return mapped
+			}
 			if isPermanentError(err, pollStatus) {
 				return handleStatusErrorWithCredential(err, jobID, resolved.APIKey)
 			}

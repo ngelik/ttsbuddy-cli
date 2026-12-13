@@ -99,6 +99,12 @@ in `audio.voice` and `config get voice` and omits `audio.effective_engine`,
 `audio.native_voice` and `audio.model_revision`. You can still use the job ID
 with `status` and `download` to recover an existing recording.
 
+Set `api_url` or `TTSBUDDY_API_URL` to the API endpoint without a job ID or
+fragment. Pass the job ID to `status` or `download` separately. If a redirect
+changes the job ID or a status response omits it or returns a different ID,
+the CLI stops with `INVALID_RESPONSE` and leaves the destination unchanged.
+Check the endpoint before resuming with the original job ID.
+
 `speak` uses CLI configuration. `web` uses account preferences for each of
 `--voice`, `--language` and `--speed` that you omit.
 
