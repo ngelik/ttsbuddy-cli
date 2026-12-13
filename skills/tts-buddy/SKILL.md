@@ -718,11 +718,10 @@ Once a job ID is known, prefer job recovery:
 ```
 
 `download` polls when necessary and never submits another synthesis request.
-Use it after interrupted polling or file transfer. For file or inline-text
-`speak` commands without an explicit idempotency key, JSON, or `--no-download`,
-the CLI can submit a fresh job when the completed recording’s download returns
-a retryable HTTP status. Use the explicit key and JSON workflow in section 6
-when a second synthesis must be avoided.
+Use it after interrupted polling or file transfer. Current builds refresh a stale
+download link only for the accepted job. Older builds can submit another job
+on download failure. Use the explicit key and JSON workflow in section 6,
+and recover a known job with `download` regardless of the CLI version.
 
 For automatic recovery, read these fields when present:
 

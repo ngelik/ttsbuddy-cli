@@ -107,8 +107,7 @@ func statusPoll(client *api.Client, jobID string, resolved *config.ResolvedConfi
 	defer stop()
 
 	deadline := time.Now().Add(dur)
-	delay := 3 * time.Second
-	var delayHint *int
+	var delay time.Duration
 
 	for {
 		if time.Now().After(deadline) {
@@ -125,46 +124,19 @@ func statusPoll(client *api.Client, jobID string, resolved *config.ResolvedConfi
 				return handleStatusErrorWithCredential(err, jobID, resolved.APIKey)
 			}
 			stderrMsg("Status check failed (HTTP %d), retrying...\n", pollStatus)
-			if resp != nil && resp.RetryAfterSeconds != nil {
-				delay = time.Duration(*resp.RetryAfterSeconds) * time.Second
-				delayHint = resp.RetryAfterSeconds
-			} else {
-				delay = minDuration(delay*3/2, 15*time.Second)
-				delayHint = nil
+		} else {
+			switch resp.Status {
+			case "completed", "failed", "expired":
+				return renderStatus(resp, jobID, resolved)
+			case "processing":
+				elapsed := time.Since(deadline.Add(-dur))
+				stderrMsg("%s elapsed\n", renderProgress(resp, elapsed))
+			default:
+				return &exitError{code: 1, msg: fmt.Sprintf("unexpected job status from API. Job ID: %s", jobID)}
 			}
-			if timeoutErr := pollDelayDeadlineError(jobID, deadline, delay, delayHint); timeoutErr != nil {
-				timeoutErr.action = statusAction(jobID)
-				return timeoutErr
-			}
-			select {
-			case <-ctx.Done():
-				if !flagJSON {
-					fmt.Fprintf(os.Stderr, "\nInterrupted. Resume with: ttsbuddy status %s --watch\n", jobID)
-				}
-				interrupted := structuredExitError(130, fmt.Sprintf("interrupted while polling job %s", jobID), "CLI_ERROR", "POLL_INTERRUPTED", fmt.Sprintf("Resume with: ttsbuddy status %s --watch", jobID), true, 0)
-				interrupted.action = statusAction(jobID)
-				return interrupted
-			case <-time.After(delay):
-			}
-			continue
 		}
-
-		switch resp.Status {
-		case "completed", "failed", "expired":
-			return renderStatus(resp, jobID, resolved)
-		case "processing":
-			elapsed := time.Since(deadline.Add(-dur))
-			stderrMsg("%s elapsed\n", renderProgress(resp, elapsed))
-			if resp.RetryAfterSeconds != nil {
-				delay = time.Duration(*resp.RetryAfterSeconds) * time.Second
-				delayHint = resp.RetryAfterSeconds
-			} else {
-				delay = minDuration(delay*3/2, 15*time.Second)
-				delayHint = nil
-			}
-		default:
-			return &exitError{code: 1, msg: fmt.Sprintf("unexpected job status from API. Job ID: %s", jobID)}
-		}
+		var delayHint *int
+		delay, delayHint = nextStatusDelay(delay, resp)
 		if timeoutErr := pollDelayDeadlineError(jobID, deadline, delay, delayHint); timeoutErr != nil {
 			timeoutErr.action = statusAction(jobID)
 			return timeoutErr
@@ -175,7 +147,9 @@ func statusPoll(client *api.Client, jobID string, resolved *config.ResolvedConfi
 			if !flagJSON {
 				fmt.Fprintf(os.Stderr, "\nInterrupted. Resume with: ttsbuddy status %s --watch\n", jobID)
 			}
-			return structuredExitError(130, fmt.Sprintf("interrupted while polling job %s", jobID), "CLI_ERROR", "POLL_INTERRUPTED", fmt.Sprintf("Resume with: ttsbuddy status %s --watch", jobID), true, 0)
+			interrupted := structuredExitError(130, fmt.Sprintf("interrupted while polling job %s", jobID), "CLI_ERROR", "POLL_INTERRUPTED", fmt.Sprintf("Resume with: ttsbuddy status %s --watch", jobID), true, 0)
+			interrupted.action = statusAction(jobID)
+			return interrupted
 		case <-time.After(delay):
 		}
 	}

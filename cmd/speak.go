@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	urlPkg "net/url"
 	"os"
 	"os/signal"
@@ -215,8 +216,8 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	allowFreshDownloadRetry := speakIdempotencyKey == "" && !fromStdin && !flagJSON && !speakNoDownload
-	return handleSpeakResponse(ctx, client, req, resp, status, resolved, allowFreshDownloadRetry)
+	refreshStaleLink := speakIdempotencyKey == "" && !fromStdin && !flagJSON && !speakNoDownload
+	return handleSpeakResponse(ctx, client, resp, status, resolved, refreshStaleLink)
 }
 
 // The public CLI demo returns an existing recording for its fixed examples.
@@ -238,10 +239,10 @@ func validSubmissionVoice(settings *config.ResolvedConfig, voice, language strin
 	return api.IsRetainedVoiceLanguagePair(voice, language)
 }
 
-func handleSpeakResponse(ctx context.Context, client *api.Client, req api.SpeakRequest, resp *api.TTSResponse, status int, resolved *config.ResolvedConfig, allowFreshDownloadRetry bool) error {
+func handleSpeakResponse(ctx context.Context, client *api.Client, resp *api.TTSResponse, status int, resolved *config.ResolvedConfig, refreshStaleLink bool) error {
 	switch {
 	case resp.Status == "completed":
-		return handleCompletedWithFreshRetry(ctx, client, req, resp, resolved, allowFreshDownloadRetry)
+		return finishSpeak(ctx, client, resp, resolved, refreshStaleLink)
 
 	case resp.Status == "expired":
 		return structuredExitError(1, "audio file has expired and been deleted. Submit a new request.", "CLI_ERROR", "AUDIO_EXPIRED", "Submit a new request with a fresh idempotency key.", false, 0)
@@ -252,7 +253,7 @@ func handleSpeakResponse(ctx context.Context, client *api.Client, req api.SpeakR
 	case status == 202 || resp.Status == "processing":
 		renderTranslationMeta(resp)
 		return pollUntilComplete(ctx, client, resp.JobID, resp.RetryAfterSeconds, resolved, func(done *api.TTSResponse) error {
-			return handleCompletedWithFreshRetry(ctx, client, req, done, resolved, allowFreshDownloadRetry)
+			return finishSpeak(ctx, client, done, resolved, refreshStaleLink)
 		}, statusAction)
 
 	default:
@@ -281,13 +282,7 @@ func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, in
 
 	deadline := time.Now().Add(timeout)
 
-	// Initial delay from server hint or 3s default
-	delay := 3 * time.Second
-	var delayHint *int
-	if initialDelay != nil {
-		delay = time.Duration(*initialDelay) * time.Second
-		delayHint = initialDelay
-	}
+	delay, delayHint := nextPollDelay(0, initialDelay)
 
 	for {
 		// Check timeout
@@ -314,7 +309,10 @@ func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, in
 		case <-time.After(delay):
 		}
 
-		// Poll
+		// A suspended process may have resumed after the requested timeout.
+		if !time.Now().Before(deadline) {
+			continue
+		}
 		resp, pollStatus, err := client.GetStatus(ctx, jobID)
 		if err != nil {
 			if mapped := jobProtocolError(err, jobID, recoveryAction); mapped != nil {
@@ -327,17 +325,7 @@ func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, in
 				return handleAPIErrorWithCredential(err, pollStatus, resolved.APIKey)
 			}
 			stderrMsg("Status check failed (HTTP %d), retrying...\n", pollStatus)
-			if resp != nil && resp.RetryAfterSeconds != nil {
-				delay = time.Duration(*resp.RetryAfterSeconds) * time.Second
-				delayHint = resp.RetryAfterSeconds
-				if timeoutErr := pollDelayDeadlineError(jobID, deadline, delay, resp.RetryAfterSeconds); timeoutErr != nil {
-					timeoutErr.action = recoveryAction(jobID)
-					return timeoutErr
-				}
-			} else {
-				delay = minDuration(delay*3/2, 15*time.Second)
-				delayHint = nil
-			}
+			delay, delayHint = nextStatusDelay(delay, resp)
 			continue
 		}
 
@@ -357,13 +345,7 @@ func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, in
 			}
 			return failed
 		case "processing":
-			if resp.RetryAfterSeconds != nil {
-				delay = time.Duration(*resp.RetryAfterSeconds) * time.Second
-				delayHint = resp.RetryAfterSeconds
-			} else {
-				delay = minDuration(delay*3/2, 15*time.Second)
-				delayHint = nil
-			}
+			delay, delayHint = nextStatusDelay(delay, resp)
 			elapsed := time.Since(deadline.Add(-timeout))
 			spin.Update(renderProgress(resp, elapsed))
 		default:
@@ -374,13 +356,39 @@ func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, in
 	}
 }
 
+func nextStatusDelay(previous time.Duration, resp *api.TTSResponse) (time.Duration, *int) {
+	if resp == nil {
+		return nextPollDelay(previous, nil)
+	}
+	return nextPollDelay(previous, resp.RetryAfterSeconds)
+}
+
+// Server hints are lower bounds, never an instruction to poll continuously.
+// Cap the local backoff before multiplying, since a valid hint can be huge.
+func nextPollDelay(previous time.Duration, hint *int) (time.Duration, *int) {
+	const capDelay = 15 * time.Second
+	delay := 3 * time.Second
+	if previous > 0 {
+		delay = minDuration(minDuration(previous, capDelay)*3/2, capDelay)
+	} else if hint != nil {
+		delay = 2 * time.Second
+	}
+	if hint != nil && *hint > 0 {
+		server := time.Duration(*hint) * time.Second
+		if server >= delay {
+			return server, hint
+		}
+	}
+	return delay, nil
+}
+
 func pollDelayDeadlineError(jobID string, deadline time.Time, delay time.Duration, retryAfter *int) *exitError {
 	remaining := time.Until(deadline)
-	if delay <= remaining {
+	if delay < remaining {
 		return nil
 	}
 	next := fmt.Sprintf("Resume with: ttsbuddy status %s", jobID)
-	message := fmt.Sprintf("polling deadline reached before the next status check for job %s; %s", jobID, next)
+	message := fmt.Sprintf("polling timed out before the next status check for job %s; %s", jobID, next)
 	retrySeconds := 0
 	if retryAfter != nil && *retryAfter >= 0 {
 		retrySeconds = *retryAfter
@@ -435,45 +443,24 @@ func handleCompleted(ctx context.Context, client *api.Client, resp *api.TTSRespo
 	return nil
 }
 
-func handleCompletedWithFreshRetry(ctx context.Context, client *api.Client, req api.SpeakRequest, resp *api.TTSResponse, resolved *config.ResolvedConfig, allowFreshRetry bool) error {
+// A failed transfer does not mean synthesis failed. An expired signed URL
+// may be refreshed once for the accepted job. Never submit another job here.
+func finishSpeak(ctx context.Context, client *api.Client, resp *api.TTSResponse, resolved *config.ResolvedConfig, refreshStaleLink bool) error {
 	err := handleCompleted(ctx, client, resp, resolved)
-	if err == nil {
-		return nil
+	var status *api.DownloadStatusError
+	if refreshStaleLink && ctx.Err() == nil && errors.As(err, &status) {
+		switch status.StatusCode {
+		case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
+			fresh, _, readErr := client.GetStatus(ctx, resp.JobID)
+			if readErr == nil && fresh.Status == "completed" && fresh.AudioURL != "" && fresh.AudioURL != resp.AudioURL {
+				err = handleCompleted(ctx, client, fresh, resolved)
+			}
+		}
 	}
-
-	if !allowFreshRetry || !shouldRetryWithFreshKey(err) {
+	if err != nil {
 		printDownloadFailure(err)
-		return err
 	}
-
-	stderrMsg("Cached audio URL was not downloadable; retrying with a fresh job...\n")
-	freshRetryResult := api.WithRetryResult(ctx, api.DefaultRetryConfig(), func(key string) (*api.TTSResponse, int, error) {
-		return client.Speak(ctx, req, key)
-	}, api.GenerateNew())
-	freshResp, status, freshErr := freshRetryResult.Response, freshRetryResult.Status, freshRetryResult.Err
-	if freshErr != nil {
-		interrupted := ctx.Err() != nil
-		if interrupted && !api.IsJobPersistenceFailure(freshResp) && !flagJSON {
-			fmt.Fprintln(os.Stderr, "\nInterrupted.")
-		}
-		return classifySubmissionFailure(freshRetryResult, interrupted, resolved.APIKey, "interrupted while retrying the request")
-	}
-
-	if freshResp.JobID != "" {
-		if err := config.SaveLastJob(freshResp.JobID); err != nil {
-			stderrMsg("Warning: could not save job ID: %v\n", err)
-		}
-	}
-
-	return handleSpeakResponse(ctx, client, req, freshResp, status, resolved, false)
-}
-
-func shouldRetryWithFreshKey(err error) bool {
-	var dl *downloadFailure
-	if !errors.As(err, &dl) {
-		return false
-	}
-	return api.IsRetryableDownloadError(dl.err)
+	return err
 }
 
 func printDownloadFailure(err error) {
