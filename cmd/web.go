@@ -208,7 +208,7 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 
 	switch {
 	case resp.Status == "completed":
-		return handleCompletedWithFreshRetry(ctx, client, req, resp, resolved, false)
+		return finishSpeak(ctx, client, resp, resolved, false)
 	case resp.Status == "expired":
 		return classifyTerminalResponse(resp, "")
 	case resp.Status == "failed":
@@ -216,7 +216,7 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 	case status == 202 || resp.Status == "processing":
 		renderTranslationMeta(resp)
 		return pollUntilComplete(ctx, client, resp.JobID, resp.RetryAfterSeconds, resolved, func(done *api.TTSResponse) error {
-			return handleCompletedWithFreshRetry(ctx, client, req, done, resolved, false)
+			return finishSpeak(ctx, client, done, resolved, false)
 		}, statusAction)
 	default:
 		return unknownJobStatus(resp.JobID)

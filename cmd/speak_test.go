@@ -237,7 +237,7 @@ func TestSpeakInline(t *testing.T) {
 	}
 }
 
-func TestSpeakRetriesFreshKeyForStaleCachedDownload(t *testing.T) {
+func TestSpeakRefreshesSameJobForStaleCachedDownload(t *testing.T) {
 	audioSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/stale.mp3" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -248,16 +248,24 @@ func TestSpeakRetriesFreshKeyForStaleCachedDownload(t *testing.T) {
 		_, _ = w.Write([]byte("fresh-mp3-data"))
 	}))
 
-	var postCount int
-	var keys []string
+	var posts, reads atomic.Int32
 	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		postCount++
-		keys = append(keys, r.Header.Get("Idempotency-Key"))
 		audioPath := "/stale.mp3"
-		jobID := "stale-job"
-		if postCount > 1 {
+		const jobID = "stale-job"
+		switch r.Method {
+		case http.MethodPost:
+			if posts.Add(1) > 1 || r.Header.Get("Idempotency-Key") == "" {
+				http.Error(w, "duplicate job", http.StatusConflict)
+				return
+			}
+		case http.MethodGet:
+			if r.URL.Query().Get("id") != jobID || reads.Add(1) > 1 {
+				http.Error(w, "wrong job", http.StatusBadRequest)
+				return
+			}
 			audioPath = "/fresh.mp3"
-			jobID = "fresh-job"
+		default:
+			t.Errorf("unexpected method %s", r.Method)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"success":   true,
@@ -288,11 +296,40 @@ func TestSpeakRetriesFreshKeyForStaleCachedDownload(t *testing.T) {
 	if string(data) != "fresh-mp3-data" {
 		t.Errorf("output = %q, want fresh audio", data)
 	}
-	if postCount != 2 {
-		t.Fatalf("postCount = %d, want 2", postCount)
+	if posts.Load() != 1 || reads.Load() != 1 {
+		t.Fatalf("expected one submission and one refresh, got %d POSTs and %d reads", posts.Load(), reads.Load())
 	}
-	if keys[0] == "" || keys[1] == "" || keys[0] == keys[1] {
-		t.Fatalf("expected fresh idempotency key, got %q then %q", keys[0], keys[1])
+}
+
+func TestZeroDelayDoesNotGeneratePollingStorm(t *testing.T) {
+	for _, action := range []string{"speak", "download", "status"} {
+		t.Run(action, func(t *testing.T) {
+			var gets atomic.Int32
+			server := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					gets.Add(1)
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"success": true, "status": "processing", "job_id": "original", "retry_after_seconds": 0,
+				})
+			}))
+			args := []string{action, "original", "--json", "--timeout", "100ms"}
+			if action == "status" {
+				args = append(args, "--watch")
+			}
+			result := runCLI(t, envForTest(t.TempDir(), server, "ttsb_test_key"), args...)
+			assertExitCode(t, result, 1)
+			assertContains(t, result.Stdout, "POLL_TIMEOUT", "stdout")
+			assertContains(t, result.Stdout, "original", "stdout")
+			var want int32
+			if action != "speak" {
+				want = 1 // Only the explicit recovery read.
+			}
+			if got := gets.Load(); got != want {
+				t.Fatalf("got %d status requests in 100ms, want %d", got, want)
+			}
+		})
 	}
 }
 
@@ -368,13 +405,13 @@ func TestSpeakQuietAndJSONSuppressPollingProgress(t *testing.T) {
 		{
 			name: "quiet",
 			args: func(home string) []string {
-				return []string{"speak", "hello", "--quiet", "--output", filepath.Join(home, "quiet.mp3"), "--timeout", "5s"}
+				return []string{"speak", "hello", "--quiet", "--output", filepath.Join(home, "quiet.mp3"), "--timeout", "10s"}
 			},
 		},
 		{
 			name: "json",
 			args: func(string) []string {
-				return []string{"speak", "hello", "--json", "--timeout", "5s"}
+				return []string{"speak", "hello", "--json", "--timeout", "10s"}
 			},
 			json: true,
 		},
@@ -1314,5 +1351,23 @@ func TestSpeakDefaultedAndSavedVoiceDistinguished(t *testing.T) {
 	assertContains(t, old.Stderr, "ttsbuddy voices", "stderr")
 	if len(posts) != 0 {
 		t.Fatalf("stale English selection reached API, got %d submissions", len(posts))
+	}
+}
+
+func TestPollBackoffRespectsHintsAndCapsLocalDelay(t *testing.T) {
+	zero, fast, slow := 0, 1, 45
+	var previous time.Duration
+	for _, tc := range []struct {
+		hint *int
+		want time.Duration
+	}{
+		{&zero, 2 * time.Second}, {&fast, 3 * time.Second}, {nil, 4500 * time.Millisecond},
+		{&slow, 45 * time.Second}, {&zero, 15 * time.Second}, {nil, 15 * time.Second},
+	} {
+		got, _ := nextPollDelay(previous, tc.hint)
+		if got != tc.want {
+			t.Fatalf("after %s got %s, want %s", previous, got, tc.want)
+		}
+		previous = got
 	}
 }
