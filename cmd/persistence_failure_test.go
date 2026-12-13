@@ -104,3 +104,45 @@ func TestJobPersistenceFailureUsesNarrowAPIRecognition(t *testing.T) {
 		t.Fatalf("unrelated internal error was classified as job persistence failure: %#v", mapped)
 	}
 }
+
+func TestExplicitKeyStopsBeforeAutomaticRotation(t *testing.T) {
+	for _, command := range []string{"speak", "web"} {
+		t.Run(command, func(t *testing.T) {
+			var calls atomic.Int32
+			apiURL := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != "caller-key" {
+					t.Errorf("unexpected %s or changed key", r.Method)
+				}
+				if calls.Add(1) > 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusBadGateway)
+				_ = json.NewEncoder(w).Encode(api.TTSResponse{Error: &api.APIError{
+					Code: api.ErrTTSProviderError, Message: "private detail. Use a new Idempotency-Key.",
+				}})
+			}))
+			env := envForTest(t.TempDir(), apiURL, "ttsb_test_key")
+			input := "-"
+			if command == "web" {
+				input = "https://example.com/article"
+				env = append(env, "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
+			}
+			result := runCLIInput(t, "test input", env, "--json", "--execution-context", "agent", command, input, "--idempotency-key", "caller-key")
+			assertExitCode(t, result, 1)
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("made %d POST requests, want one", got)
+			}
+			var payload api.CLIError
+			if err := json.Unmarshal([]byte(result.Stdout), &payload); err != nil {
+				t.Fatal(err)
+			}
+			e := payload.Error
+			if e.Reason != "NEW_REQUEST_REQUIRED" || e.ServerCode != api.ErrTTSProviderError || !e.HumanActionRequired || e.Retryable || e.Action != nil || e.IdempotencyKey != "" {
+				t.Fatalf("unsafe retry guidance: %#v", e)
+			}
+			assertContains(t, e.NextAction, "fresh idempotency key", "next action")
+			assertNotContains(t, result.Stdout, "private detail", "error")
+		})
+	}
+}

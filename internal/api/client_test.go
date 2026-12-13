@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1126,4 +1127,31 @@ func TestWithRetryResultKeepsLastSentKeyWhenCancelledDuringBackoff(t *testing.T)
 	if called != 1 || result.Err == nil || result.EffectiveKey != "initial-key" {
 		t.Fatalf("result=%#v called=%d", result, called)
 	}
+}
+
+func TestZeroRetryHintUsesBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := DefaultRetryConfig()
+		start := time.Now()
+		var attempts int
+		result := WithRetryResult(t.Context(), cfg, func(key string) (*TTSResponse, int, error) {
+			if key != "original" {
+				t.Fatalf("changed key on 429: %s", key)
+			}
+			if attempts > 0 {
+				minWait := cfg.BaseDelay << (attempts - 1)
+				if waited := time.Since(start); waited < minWait || waited > cfg.MaxDelay {
+					t.Fatalf("retry %d waited %s, want at least %s and at most %s", attempts, waited, minWait, cfg.MaxDelay)
+				}
+			}
+			start = time.Now()
+			attempts++
+			zero := 0
+			response := TTSResponse{Error: &APIError{Code: ErrRateLimited}, RetryAfterSeconds: &zero}
+			return &response, http.StatusTooManyRequests, &APIResponseError{StatusCode: http.StatusTooManyRequests, Response: response}
+		}, "original")
+		if attempts != cfg.MaxRetries+1 || result.Status != http.StatusTooManyRequests || result.Err == nil {
+			t.Fatalf("attempts=%d result=%#v", attempts, result)
+		}
+	})
 }
