@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 
@@ -371,7 +372,27 @@ func classifyAPIErrorWithCredential(err error, status int, idempotencyKey, crede
 	return mapped
 }
 
+// Handle protocol failures before transport retry logic. Only the caller's
+// original ID is safe to expose or use for recovery.
+func jobProtocolError(err error, jobID string, recoverJob func(string) *api.CLIAction) *exitError {
+	if errors.Is(err, api.ErrJobEndpoint) {
+		return structuredExitError(2, "invalid job API endpoint", "CLI_ERROR", "INVALID_CONFIGURATION", "Set api_url or TTSBUDDY_API_URL to the API endpoint without a job ID or fragment.", false, 0)
+	}
+	if !errors.Is(err, api.ErrJobIdentity) {
+		return nil
+	}
+	if jobID == "" {
+		return structuredExitError(1, "submission returned no usable job ID", "CLI_ERROR", "INVALID_RESPONSE", "Check the original request before submitting again.", false, 0)
+	}
+	mapped := structuredExitError(1, fmt.Sprintf("could not verify the response for job %s", jobID), "CLI_ERROR", "INVALID_RESPONSE", "Check the API endpoint before resuming the original job.", false, 0)
+	mapped.action = recoverJob(jobID)
+	return mapped
+}
+
 func classifySubmissionFailure(result api.RetryResult, interrupted bool, credential, interruptMessage string) *exitError {
+	if mapped := jobProtocolError(result.Err, "", nil); mapped != nil {
+		return mapped
+	}
 	// An API stop response is stronger evidence than a concurrent local cancel:
 	// preserve the server's do-not-retry instruction and support request ID.
 	if api.IsJobPersistenceFailure(result.Response) {

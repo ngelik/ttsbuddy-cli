@@ -251,7 +251,7 @@ func handleSpeakResponse(ctx context.Context, client *api.Client, req api.SpeakR
 
 	case status == 202 || resp.Status == "processing":
 		renderTranslationMeta(resp)
-		return pollUntilComplete(ctx, client, resp, resolved, func(done *api.TTSResponse) error {
+		return pollUntilComplete(ctx, client, resp.JobID, resp.RetryAfterSeconds, resolved, func(done *api.TTSResponse) error {
 			return handleCompletedWithFreshRetry(ctx, client, req, done, resolved, allowFreshDownloadRetry)
 		}, statusAction)
 
@@ -260,8 +260,7 @@ func handleSpeakResponse(ctx context.Context, client *api.Client, req api.SpeakR
 	}
 }
 
-func pollUntilComplete(ctx context.Context, client *api.Client, initial *api.TTSResponse, resolved *config.ResolvedConfig, onCompleted func(*api.TTSResponse) error, recoveryAction func(string) *api.CLIAction) error {
-	jobID := initial.JobID
+func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, initialDelay *int, resolved *config.ResolvedConfig, onCompleted func(*api.TTSResponse) error, recoveryAction func(string) *api.CLIAction) error {
 	spin := display.New()
 	if !flagJSON && !flagQuiet {
 		shortID := jobID
@@ -285,9 +284,9 @@ func pollUntilComplete(ctx context.Context, client *api.Client, initial *api.TTS
 	// Initial delay from server hint or 3s default
 	delay := 3 * time.Second
 	var delayHint *int
-	if initial.RetryAfterSeconds != nil {
-		delay = time.Duration(*initial.RetryAfterSeconds) * time.Second
-		delayHint = initial.RetryAfterSeconds
+	if initialDelay != nil {
+		delay = time.Duration(*initialDelay) * time.Second
+		delayHint = initialDelay
 	}
 
 	for {
@@ -318,6 +317,9 @@ func pollUntilComplete(ctx context.Context, client *api.Client, initial *api.TTS
 		// Poll
 		resp, pollStatus, err := client.GetStatus(ctx, jobID)
 		if err != nil {
+			if mapped := jobProtocolError(err, jobID, recoveryAction); mapped != nil {
+				return mapped
+			}
 			if isPermanentError(err, pollStatus) {
 				// A permanent response is authoritative. Preserve classifier
 				// actions (for example authenticate/account/input correction)

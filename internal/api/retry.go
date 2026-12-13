@@ -65,6 +65,11 @@ func WithRetryResult(ctx context.Context, cfg RetryConfig, fn SpeakFunc, initial
 			return RetryResult{Response: resp, Status: status, EffectiveKey: lastSentKey}
 		}
 
+		// A missing submission identity can mean the job was already accepted.
+		if errors.Is(err, ErrJobIdentity) || errors.Is(err, ErrJobEndpoint) {
+			return RetryResult{Status: status, Err: err, EffectiveKey: lastSentKey}
+		}
+
 		var apiErr *APIResponseError
 		if !errors.As(err, &apiErr) {
 			// Network/transport error — retryable with same key
