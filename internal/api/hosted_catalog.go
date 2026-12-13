@@ -10,15 +10,177 @@ import (
 type EnglishMode string
 
 const (
-	EnglishNano       EnglishMode = "nano"
-	EnglishSupertonic EnglishMode = "supertonic"
-	EnglishPaused     EnglishMode = "paused"
+	EnglishNamed  EnglishMode = "named"
+	EnglishLegacy EnglishMode = "legacy"
+	EnglishPaused EnglishMode = "paused"
 )
 
 type HostedCatalog struct {
 	English          EnglishMode
 	Voices           []Voice
 	LanguageDefaults map[string]Voice
+	submissionIDs    map[string]string
+}
+
+// SubmissionVoiceID resolves a neutral English ID or exact current catalog
+// wire ID to the live catalog's original submission ID. Other voice IDs pass
+// through unchanged.
+func (catalog *HostedCatalog) SubmissionVoiceID(id string) string {
+	if catalog == nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(id)
+	normalized := strings.ToLower(trimmed)
+	if _, neutral := englishVoicesByID[normalized]; neutral {
+		return catalog.submissionIDs[normalized]
+	}
+	if wireID, current := catalog.submissionIDs[trimmed]; current {
+		return wireID
+	}
+	if looksLikeEnglishVoiceID(normalized) {
+		return ""
+	}
+	return id
+}
+
+func looksLikeEnglishVoiceID(id string) bool {
+	if strings.HasPrefix(id, "voice:en-us-") || strings.HasPrefix(id, "voice:en-gb-") {
+		return true
+	}
+	colon := strings.LastIndexByte(id, ':')
+	if colon < 0 {
+		return false
+	}
+	suffix := id[colon+1:]
+	_, ok := englishVoicesByWireSuffix[suffix]
+	return ok
+}
+
+type englishCatalogValidation struct {
+	wireToPublic map[string]string
+	publicToWire map[string]string
+	count        int
+	neutralCount int
+	wireCount    int
+}
+
+func validateEnglishCatalogRows(rows []map[string]json.RawMessage) (englishCatalogValidation, error) {
+	validation := englishCatalogValidation{
+		wireToPublic: make(map[string]string),
+		publicToWire: make(map[string]string),
+	}
+	prefix, wireEngine := "", ""
+	seen := make(map[string]bool)
+	for _, row := range rows {
+		id := catalogRowID(row)
+		var name, gender, languageCode, localeCode, engine string
+		_ = json.Unmarshal(row["name"], &name)
+		_ = json.Unmarshal(row["gender"], &gender)
+		_ = json.Unmarshal(row["language_code"], &languageCode)
+		_ = json.Unmarshal(row["locale_code"], &localeCode)
+		_ = json.Unmarshal(row["engine"], &engine)
+		languageCode = strings.ToLower(strings.TrimSpace(languageCode))
+		localeCode = strings.ToLower(strings.TrimSpace(localeCode))
+		wireID := strings.TrimSpace(id)
+		id = strings.ToLower(wireID)
+		if languageCode == "en" && canonicalHostedStyleVoiceID(id) != "" {
+			continue
+		}
+
+		if expected, neutral := englishVoicesByID[id]; neutral {
+			if languageCode != "en" || name != expected.Name ||
+				!strings.EqualFold(strings.TrimSpace(gender), expected.Gender) ||
+				localeCode != expected.LocaleCode || !strings.EqualFold(strings.TrimSpace(engine), "hosted") {
+				return validation, fmt.Errorf("catalog contains mismatched english public metadata")
+			}
+			validation.count++
+			if seen[id] {
+				return validation, fmt.Errorf("catalog contains a duplicate english identity")
+			}
+			seen[id] = true
+			validation.neutralCount++
+			validation.publicToWire[id] = wireID
+			continue
+		}
+
+		_, suffix, hasColon := strings.Cut(id, ":")
+		possibleWire := hasColon && !strings.Contains(suffix, ":")
+		_, knownSuffix := englishVoicesByWireSuffix[suffix]
+		if languageCode != "en" && !knownSuffix {
+			continue
+		}
+		if !possibleWire {
+			return validation, fmt.Errorf("catalog contains a malformed english identity")
+		}
+		expected, knownSuffix := englishVoicesByWireSuffix[suffix]
+		if !knownSuffix {
+			return validation, fmt.Errorf("catalog contains an unrelated english identity")
+		}
+		currentPrefix := strings.TrimSuffix(id, ":"+suffix)
+		if currentPrefix == "" || strings.Contains(currentPrefix, ":") {
+			return validation, fmt.Errorf("catalog contains a malformed english identity")
+		}
+		if name != expected.name || !strings.EqualFold(strings.TrimSpace(gender), expected.gender) ||
+			languageCode != "en" || localeCode != expected.locale || strings.TrimSpace(engine) == "" {
+			return validation, fmt.Errorf("catalog contains mismatched english wire metadata")
+		}
+		if prefix != "" && prefix != currentPrefix {
+			return validation, fmt.Errorf("catalog mixes english wire identity prefixes")
+		}
+		if wireEngine != "" && wireEngine != strings.ToLower(strings.TrimSpace(engine)) {
+			return validation, fmt.Errorf("catalog mixes english wire engines")
+		}
+		prefix = currentPrefix
+		wireEngine = strings.ToLower(strings.TrimSpace(engine))
+		if currentPrefix != wireEngine {
+			return validation, fmt.Errorf("catalog english wire prefix does not match its engine")
+		}
+		publicID := englishPublicID(expected)
+		if seen[publicID] {
+			return validation, fmt.Errorf("catalog contains a duplicate english identity")
+		}
+		seen[publicID] = true
+		validation.count++
+		validation.wireCount++
+		validation.wireToPublic[wireID] = publicID
+		validation.publicToWire[publicID] = wireID
+	}
+	if validation.neutralCount > 0 && validation.wireCount > 0 {
+		return validation, fmt.Errorf("catalog mixes public and legacy english identities")
+	}
+	if validation.count != 0 && validation.count != len(englishVoiceSpecs) {
+		return validation, fmt.Errorf("english voice catalog is incomplete")
+	}
+	return validation, nil
+}
+
+func catalogRowID(row map[string]json.RawMessage) string {
+	for _, key := range []string{"code", "voice_id", "id"} {
+		var id string
+		if json.Unmarshal(row[key], &id) == nil && strings.TrimSpace(id) != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func englishPublicID(spec englishVoiceSpec) string {
+	return "voice:" + spec.locale + "-" + strings.ToLower(spec.name)
+}
+
+func canonicalCatalogVoiceID(id string, currentWireIDs map[string]string) string {
+	trimmed := strings.TrimSpace(id)
+	if publicID, ok := currentWireIDs[trimmed]; ok {
+		return publicID
+	}
+	normalized := strings.ToLower(trimmed)
+	if _, ok := englishVoicesByID[normalized]; ok {
+		return normalized
+	}
+	if looksLikeEnglishVoiceID(normalized) {
+		return ""
+	}
+	return CanonicalVoiceID(normalized)
 }
 
 // The neutral public catalog pins valid voice identities and language pairs.
@@ -67,9 +229,9 @@ func canonicalHostedVoices() []Voice {
 	return voices
 }
 
-// parseHostedCatalog accepts only the complete neutral catalog. Older clients
+// ParseHostedCatalog accepts only the complete neutral catalog. Older clients
 // are served a negotiated legacy response at the API boundary.
-func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
+func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	var envelope struct {
 		Voices           json.RawMessage  `json:"voices"`
 		Total            *int             `json:"total_count"`
@@ -87,24 +249,32 @@ func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	if envelope.Total != nil && *envelope.Total != len(wireRows) {
 		return nil, fmt.Errorf("hosted voice catalog is incomplete or inconsistent")
 	}
+	english, err := validateEnglishCatalogRows(wireRows)
+	if err != nil {
+		return nil, err
+	}
 	voices := make([]Voice, 0, len(wireRows))
 	seen := make(map[string]bool, len(wireRows))
 	familyByLanguage := make(map[string]string)
 	englishCount := 0
+	submissionIDs := make(map[string]string, len(english.publicToWire)*2)
 	for _, row := range wireRows {
 		var code, legacyID, voiceID string
 		_ = json.Unmarshal(row["code"], &code)
 		_ = json.Unmarshal(row["id"], &legacyID)
 		_ = json.Unmarshal(row["voice_id"], &voiceID)
-		id := code
-		if id == "" {
-			id = voiceID
+		wireID := code
+		if wireID == "" {
+			wireID = voiceID
 		}
-		if id == "" {
-			id = legacyID
+		if wireID == "" {
+			wireID = legacyID
 		}
-		if id == "" || id != CanonicalVoiceID(id) ||
-			(code != "" && code != id) || (legacyID != "" && legacyID != id) || (voiceID != "" && voiceID != id) {
+		id := canonicalCatalogVoiceID(wireID, english.wireToPublic)
+		if id == "" ||
+			(code != "" && canonicalCatalogVoiceID(code, english.wireToPublic) != id) ||
+			(legacyID != "" && canonicalCatalogVoiceID(legacyID, english.wireToPublic) != id) ||
+			(voiceID != "" && canonicalCatalogVoiceID(voiceID, english.wireToPublic) != id) {
 			return nil, fmt.Errorf("hosted voice catalog has a duplicate or inconsistent identity")
 		}
 
@@ -137,13 +307,18 @@ func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 		}
 		seen[pair] = true
 		family := "named"
-		if _, isNano := nanoVoices[id]; isNano {
-			if voice.Engine != "nano" || voice.LanguageCode != "en" ||
-				(voice.LocaleCode != "" && voice.LocaleCode != "en-us" && voice.LocaleCode != "en-gb") {
-				return nil, fmt.Errorf("hosted English catalog is inconsistent")
+		if expected, isEnglish := englishVoicesByID[id]; isEnglish {
+			currentWireID, validated := english.publicToWire[id]
+			if !validated || (english.neutralCount > 0 && voice.Engine != "hosted") {
+				return nil, fmt.Errorf("hosted English catalog has no validated submission identity")
 			}
-			family = "nano"
+			voice.Engine = "hosted"
+			voice.PreviewURL = expected.PreviewURL
+			voice.Accent = expected.Accent
+			family = "english"
 			englishCount++
+			submissionIDs[id] = currentWireID
+			submissionIDs[currentWireID] = currentWireID
 		} else if voice.Engine != "hosted" {
 			return nil, fmt.Errorf("hosted voice catalog contains unsupported metadata")
 		} else if expected, named := hostedNamedVoiceByID[id]; named {
@@ -151,7 +326,7 @@ func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 				return nil, fmt.Errorf("named voice has an invalid language or locale pair")
 			}
 		} else {
-			style := canonicalSupertonicVoiceID(id)
+			style := canonicalHostedStyleVoiceID(id)
 			if style == "" || (!IsHostedStyleLanguageCode(voice.LanguageCode) && !isNamedHostedLanguage(voice.LanguageCode)) || voice.LocaleCode != voice.LanguageCode {
 				return nil, fmt.Errorf("style voice has an unsupported language pair")
 			}
@@ -164,13 +339,13 @@ func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 		voice = withVoiceCapabilities(voice)
 		voices = append(voices, voice)
 	}
-	if englishCount != 0 && englishCount != len(nanoVoices) {
+	if englishCount != 0 && englishCount != len(englishVoiceSpecs) {
 		return nil, fmt.Errorf("hosted English catalog is incomplete")
 	}
 	defaults := make(map[string]Voice, len(envelope.LanguageDefaults))
 	for language, candidate := range envelope.LanguageDefaults {
 		language = strings.ToLower(strings.TrimSpace(language))
-		id := CanonicalVoiceID(candidate.ID)
+		id := canonicalCatalogVoiceID(candidate.ID, english.wireToPublic)
 		if id == "" || !seen[id+":"+language] {
 			return nil, fmt.Errorf("hosted voice catalog has an invalid language default")
 		}
@@ -183,12 +358,12 @@ func parseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	}
 	mode := EnglishPaused
 	if englishCount > 0 {
-		mode = EnglishNano
+		mode = EnglishNamed
 	}
 	if isEnvelope && envelope.Total == nil {
 		return nil, fmt.Errorf("hosted voice catalog is missing its reported count")
 	}
-	return &HostedCatalog{English: mode, Voices: voices, LanguageDefaults: defaults}, nil
+	return &HostedCatalog{English: mode, Voices: voices, LanguageDefaults: defaults, submissionIDs: submissionIDs}, nil
 }
 
 func isNamedHostedLanguage(language string) bool {

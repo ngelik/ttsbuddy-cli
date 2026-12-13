@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/ngelik/ttsbuddy-cli/internal/api"
 	"github.com/ngelik/ttsbuddy-cli/internal/config"
@@ -35,13 +36,14 @@ Usage:
 		if flagJSON {
 			out := *resolved
 			out.APIKey = config.RedactKey(out.APIKey)
+			out.Voice = api.PublicVoiceID(out.Voice)
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			return enc.Encode(out)
 		}
 
 		_, _ = fmt.Fprintf(os.Stdout, "%-20s %s\n", "key:", config.RedactKey(resolved.APIKey))
-		_, _ = fmt.Fprintf(os.Stdout, "%-20s %s\n", "voice:", resolved.Voice)
+		_, _ = fmt.Fprintf(os.Stdout, "%-20s %s\n", "voice:", api.PublicVoiceID(resolved.Voice))
 		_, _ = fmt.Fprintf(os.Stdout, "%-20s %s\n", "language:", resolved.Language)
 		_, _ = fmt.Fprintf(os.Stdout, "%-20s %s\n", "speed:", config.FormatSpeed(resolved.Speed))
 		_, _ = fmt.Fprintf(os.Stdout, "%-20s %s\n", "timeout:", resolved.PollTimeout)
@@ -89,7 +91,17 @@ var configSetCmd = &cobra.Command{
 		}
 
 		if key == "voice" {
-			value = api.CanonicalVoiceID(value)
+			// Public IDs are safe to save offline. Legacy IDs must match the
+			// current catalog before their prefix is discarded.
+			publicID := api.CanonicalVoiceID(value)
+			if api.IsEnglishVoice(value) && !strings.EqualFold(strings.TrimSpace(value), publicID) {
+				catalog, err := liveCatalog(cmd.Context(), resolvedCfg.TTSAPIBaseURL)
+				if err != nil {
+					return structuredExitError(1, "could not verify the selected voice against the live catalog", "CLI_ERROR", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all or set a public voice ID.", true, 0)
+				}
+				publicID = catalogPublicVoiceID(catalog, value)
+			}
+			value = publicID
 			if value == "" {
 				return &exitError{code: 2, msg: "unknown voice; select a voice ID from ttsbuddy voices"}
 			}
@@ -105,6 +117,8 @@ var configSetCmd = &cobra.Command{
 		switch key {
 		case "key", "api_key":
 			fmt.Fprintf(os.Stderr, "API key set: %s\n", config.RedactKey(value))
+		case "voice":
+			fmt.Fprintf(os.Stderr, "%s set: %s\n", key, api.PublicVoiceID(value))
 		default:
 			fmt.Fprintf(os.Stderr, "%s set: %s\n", key, value)
 		}
@@ -117,7 +131,7 @@ func getResolvedValue(r *config.ResolvedConfig, key string) string {
 	case "key", "api_key":
 		return config.RedactKey(r.APIKey)
 	case "voice":
-		return r.Voice
+		return api.PublicVoiceID(r.Voice)
 	case "language", "default_language":
 		return r.Language
 	case "speed":

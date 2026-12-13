@@ -65,7 +65,7 @@ Input can be provided as:
 
 func init() {
 	speakCmd.Flags().StringVarP(&speakFile, "file", "f", "", "read text from file")
-	speakCmd.Flags().StringVarP(&speakVoice, "voice", "v", "", "voice ID (English default: nano:af_heart)")
+	speakCmd.Flags().StringVarP(&speakVoice, "voice", "v", "", "voice ID (English default: voice:en-us-heart)")
 	speakCmd.Flags().StringVarP(&speakLanguage, "language", "l", "", "narration language code (e.g. en, fr, de, ja, ko)")
 	speakCmd.Flags().Float64VarP(&speakSpeed, "speed", "s", 0, "speed 0.5-1.5 (default: 1.2)")
 	speakCmd.Flags().StringVarP(&speakOutput, "output", "o", "", "output file (- for stdout)")
@@ -135,9 +135,6 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 	voice := resolved.Voice
 	if resolved.VoiceDefaulted && !cmd.Flags().Changed("voice") {
 		voice = submissionDefaultVoice(resolved)
-	}
-	if canonicalVoice := api.CanonicalVoiceID(voice); canonicalVoice != "" {
-		voice = canonicalVoice
 	}
 	speed := resolved.Speed
 	language := strings.ToLower(strings.TrimSpace(resolved.Language))
@@ -222,7 +219,7 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 	return handleSpeakResponse(ctx, client, req, resp, status, resolved, allowFreshDownloadRetry)
 }
 
-// The public CLI demo returns an existing Supertonic recording for its fixed examples.
+// The public CLI demo returns an existing recording for its fixed examples.
 func isRecordedDemo(settings *config.ResolvedConfig) bool {
 	return settings.APIKey == "ttsb_demo_cli" && doctorMode(settings.APIURL) == "demo"
 }
@@ -259,7 +256,7 @@ func handleSpeakResponse(ctx context.Context, client *api.Client, req api.SpeakR
 		}, statusAction)
 
 	default:
-		return &exitError{code: 1, msg: fmt.Sprintf("unexpected response status: %s", resp.Status)}
+		return unknownJobStatus(resp.JobID)
 	}
 }
 
@@ -368,7 +365,7 @@ func pollUntilComplete(ctx context.Context, client *api.Client, initial *api.TTS
 			elapsed := time.Since(deadline.Add(-timeout))
 			spin.Update(renderProgress(resp, elapsed))
 		default:
-			unexpected := &exitError{code: 1, msg: fmt.Sprintf("unexpected job status %q from API. Job ID: %s", resp.Status, jobID)}
+			unexpected := unknownJobStatus(jobID)
 			unexpected.action = recoveryAction(jobID)
 			return unexpected
 		}
@@ -396,12 +393,12 @@ func handleCompleted(ctx context.Context, client *api.Client, resp *api.TTSRespo
 		return err
 	}
 
-	// Bare --json mode remains the raw API response and does not download.
+	// Bare --json mode keeps the response shape and does not download.
 	// An explicit output path opts into download metadata below.
 	if flagJSON && speakOutput == "" {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(resp)
+		return enc.Encode(api.PublicTTSResponse(resp))
 	}
 
 	// --no-download: just show URL

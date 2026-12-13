@@ -288,6 +288,14 @@ func classifyAPIErrorWithCredential(err error, status int, idempotencyKey, crede
 		message = "the TTS request was not accepted. Check the supplied input and options."
 		reason = "INVALID_INPUT"
 		next = "Correct the supplied input and options, then retry with a fresh idempotency key."
+	case "UNSUPPORTED_VOICE":
+		message = "the requested voice is unavailable. Choose a supported voice from ttsbuddy voices."
+		reason = "VOICE_UNAVAILABLE"
+		next = "Run ttsbuddy voices --json, choose a supported voice, then submit the original text with a fresh idempotency key."
+	case "UNSUPPORTED_LANGUAGE":
+		message = "the selected voice does not support the requested language or locale."
+		reason = "VOICE_LANGUAGE_MISMATCH"
+		next = "Run ttsbuddy voices --json, choose a voice for the requested language, then submit the original text with a fresh idempotency key."
 	case api.ErrRateLimited:
 		message = "rate limited. Please wait and try again."
 		reason = "RATE_LIMITED"

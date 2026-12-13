@@ -25,7 +25,7 @@ redact_api_key() {
 }
 
 if [[ "${TTSBUDDY_DEMO_USE_REAL_KEY:-}" == "1" ]]; then
-  DEMO_VOICE="nano:af_heart"
+  DEMO_VOICE="voice:en-us-heart"
   : "${TTSBUDDY_API_KEY:?TTSBUDDY_API_KEY is required when TTSBUDDY_DEMO_USE_REAL_KEY=1}"
   export TTSBUDDY_API_URL="${TTSBUDDY_API_URL:-https://www.ttsbuddy.com/v1/agent-tts}"
 else

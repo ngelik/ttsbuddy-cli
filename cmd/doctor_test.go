@@ -273,7 +273,7 @@ func TestPrerecordedEnglishDemoAdmissionIsScoped(t *testing.T) {
 		{endpoint, demoKey, "st_m1", 1, true}, {endpoint + "-other", demoKey, "st_m1", 1, false},
 		{"https://www.ttsbuddy.com/v1/agent-tts", demoKey, "st_m1", 1, false},
 		{"https://example.com/v1/cli-demo", demoKey, "st_m1", 1, false},
-		{endpoint, "real", "st_m1", 1, false}, {endpoint, demoKey, "nano:af_heart", 1, false},
+		{endpoint, "real", "st_m1", 1, false}, {endpoint, demoKey, "voice:en-us-heart", 1, false},
 		{endpoint, demoKey, "st_m1", 1.2, false},
 	} {
 		if validSubmissionVoice(&config.ResolvedConfig{APIURL: tc.endpoint, APIKey: tc.key}, tc.voice, "en", tc.speed) != tc.ok {

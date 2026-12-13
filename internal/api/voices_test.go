@@ -2,8 +2,23 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
+
+func legacyEnglishFixtures(prefix, engine string) []map[string]any {
+	rows := make([]map[string]any, 0, len(englishVoiceSpecs))
+	for _, spec := range englishVoiceSpecs {
+		voice := englishVoicesByID[englishPublicID(spec)]
+		rows = append(rows, map[string]any{
+			"code": prefix + ":" + spec.wireSuffix,
+			"name": spec.name, "gender": spec.gender, "language": voice.Language,
+			"language_code": voice.LanguageCode, "locale_code": voice.LocaleCode,
+			"engine": engine, "preview_url": "https://example.invalid/internal-preview.mp3",
+		})
+	}
+	return rows
+}
 
 func TestVoiceCapabilitiesUseServiceSpeedContract(t *testing.T) {
 	for _, voice := range CuratedVoices() {
@@ -47,13 +62,13 @@ func TestFilterVoicesNormalizesFiltersAndKeepsEmptyMatchesEmpty(t *testing.T) {
 }
 
 func TestRecommendedVoiceChoosesSupportedPairWithinFilter(t *testing.T) {
-	voices := FilterVoices(CuratedVoices(), "en", "nano")
+	voices := FilterVoices(CuratedVoices(), "en", "hosted")
 	recommended, ok := RecommendedVoice(voices)
 	if !ok {
 		t.Fatal("expected a recommendation")
 	}
-	if recommended.ID != "nano:af_heart" || recommended.LanguageCode != "en" || recommended.Engine != "nano" {
-		t.Fatalf("recommended voice = %+v, want nano:af_heart/en/nano", recommended)
+	if recommended.ID != "voice:en-us-heart" || recommended.LanguageCode != "en" || recommended.Engine != "hosted" {
+		t.Fatalf("recommended voice = %+v, want voice:en-us-heart/en/hosted", recommended)
 	}
 
 	if _, ok := RecommendedVoice(nil); ok {
@@ -83,12 +98,16 @@ func TestCuratedVoices(t *testing.T) {
 	if len(voices) != 321 {
 		t.Fatalf("curated catalog contains %d rows, want 321 retained pairs", len(voices))
 	}
-	if len(FilterVoices(voices, "en", "nano")) != 28 || len(FilterVoices(voices, "en-US", "nano")) != 20 || len(FilterVoices(voices, "en-GB", "nano")) != 8 {
-		t.Fatal("incomplete Nano speaker inventory")
+	if len(FilterVoices(voices, "en", "hosted")) != 28 || len(FilterVoices(voices, "en-US", "hosted")) != 20 || len(FilterVoices(voices, "en-GB", "hosted")) != 8 {
+		t.Fatal("incomplete English voice inventory")
 	}
-	for _, v := range FilterVoices(voices, "en", "nano") {
-		if v.PreviewURL == "" || v.Accent == "" {
-			t.Fatalf("missing Nano metadata: %+v", v)
+	for _, v := range FilterVoices(voices, "en", "hosted") {
+		if v.Accent == "" || v.Engine != "hosted" {
+			t.Fatalf("missing neutral English metadata: %+v", v)
+		}
+		want := "https://www.ttsbuddy.com/audio/voices/" + strings.ToLower(v.Name) + ".mp3"
+		if v.PreviewURL != want {
+			t.Fatalf("preview for %s = %q, want %q", v.ID, v.PreviewURL, want)
 		}
 	}
 	foundFrenchM1 := false
@@ -111,9 +130,9 @@ func TestCuratedVoices(t *testing.T) {
 
 func TestRetainedVoicesFiltersMixedAndContradictoryRows(t *testing.T) {
 	voices := RetainedVoices([]Voice{
-		{ID: "af_heart", LanguageCode: "a", Engine: "kokoro"},
-		{ID: "st_m1", LanguageCode: "en", Engine: "kokoro"},
-		{ID: "st_m2", LanguageCode: "zh", Engine: "supertonic"},
+		{ID: "voice:en-us-heart", LanguageCode: "a", Engine: "retired"},
+		{ID: "st_m1", LanguageCode: "en", Engine: "retired"},
+		{ID: "st_m2", LanguageCode: "zh", Engine: "retired"},
 		{ID: "m1", LanguageCode: "uk", Engine: "hosted"},
 	})
 	if len(voices) != 1 || voices[0].ID != "st_m1" || voices[0].LanguageCode != "uk" {
@@ -122,26 +141,31 @@ func TestRetainedVoicesFiltersMixedAndContradictoryRows(t *testing.T) {
 }
 
 func TestParseVoiceResponseArray(t *testing.T) {
-	raw := json.RawMessage(`[
-		{"id":"nano:bf_emma","name":"Emma","gender":"Female","language":"British English","language_code":"en","engine":"nano"},
-		{"id":"st_f2","name":"F2","gender":"Female","language":"Ukrainian","language_code":"uk","engine":"hosted"}
-	]`)
+	rows := legacyEnglishFixtures("fixture", "fixture")
+	rows = append(rows, map[string]any{"id": "st_f2", "name": "F2", "gender": "Female", "language": "Ukrainian", "language_code": "uk", "engine": "hosted"})
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := json.RawMessage(encoded)
 	voices, err := parseVoiceResponse(raw)
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatalf("complete synthetic catalog should parse: %v", err)
 	}
-	if len(voices) != 2 || voices[0].ID != "nano:bf_emma" || voices[1].ID != "st_f2" {
-		t.Fatalf("expected two retained voices, got %+v", voices)
+	if len(voices) != 29 {
+		t.Fatalf("expected 28 English and one other retained voice, got %d", len(voices))
 	}
-	if voices[0].Engine != "nano" || voices[0].MinSpeed == nil || *voices[0].MinSpeed != AcceptedSpeedMin {
-		t.Errorf("missing current engine or speed metadata: %+v", voices[0])
+	for _, voice := range voices {
+		if voice.ID == "voice:en-gb-emma" && voice.Engine != "hosted" {
+			t.Fatalf("English engine was not normalized: %+v", voice)
+		}
 	}
 }
 
 func TestParseVoiceResponseDropsUnknownEngineAndRetiredRows(t *testing.T) {
 	raw := json.RawMessage(`[
 		{"id":"st_m1","name":"M1","gender":"Male","language_code":"en","engine":"retired"},
-		{"id":"af_heart","name":"Heart","gender":"Female","language_code":"en","engine":"kokoro"}
+		{"id":"voice:en-us-heart","name":"Heart","gender":"Female","language_code":"en","locale_code":"en-us","engine":"retired"}
 	]`)
 	if _, err := parseVoiceResponse(raw); err == nil {
 		t.Fatal("catalog with no retained voices should return an error")
@@ -152,7 +176,7 @@ func TestParseVoiceResponseCanonicalAliasesAndContradictions(t *testing.T) {
 	raw := json.RawMessage(`[
 		{"voice_id":"st_m1","code":"M1","id":"m1","name":"M1","gender":"Male","language_code":"uk","engine":"hosted"},
 		{"voice_id":"st_m1","code":"st_m2","name":"conflict","language_code":"uk","engine":"hosted"},
-		{"voice_id":"st_m1","name":"wrong engine","language_code":"uk","engine":"kokoro"}
+		{"voice_id":"st_m1","name":"wrong engine","language_code":"uk","engine":"retired"}
 	]`)
 	voices, err := parseVoiceResponse(raw)
 	if err != nil {
@@ -197,19 +221,19 @@ func TestRetainedSelectionValidation(t *testing.T) {
 	if !IsRetainedLanguageCode(" FR ") || !IsRetainedLanguageCode("es-ES") || !IsRetainedLanguageCode("es-MX") || IsRetainedLanguageCode("es-US") || IsRetainedLanguageCode("zh") || IsRetainedLanguageCode("na") {
 		t.Fatal("language validation should normalize retained codes and reject unsupported codes")
 	}
-	if !IsRetainedVoiceLanguagePair("M1", "UK") || !IsRetainedVoiceLanguagePair("nano:am_liam", "en") || IsRetainedVoiceLanguagePair("st_m1", "en") {
+	if !IsRetainedVoiceLanguagePair("M1", "UK") || !IsRetainedVoiceLanguagePair("voice:en-us-liam", "en") || IsRetainedVoiceLanguagePair("st_m1", "en") {
 		t.Fatal("current canonical IDs and aliases should validate")
 	}
-	if IsRetainedVoiceLanguagePair("af_heart", "en") || IsRetainedVoiceLanguagePair("unknown", "en") {
+	if IsRetainedVoiceLanguagePair("voice:en-us-unknown", "en") || IsRetainedVoiceLanguagePair("unknown", "en") {
 		t.Fatal("retired and unknown voice IDs should not validate")
 	}
 	if got := CanonicalVoiceID(" M1 "); got != "st_m1" {
 		t.Fatalf("canonical alias = %q, want st_m1", got)
 	}
-	if got := CanonicalRetainedLanguageCode("nano:af_heart", " EN-US "); got != "en" {
+	if got := CanonicalRetainedLanguageCode("voice:en-us-heart", " EN-US "); got != "en" {
 		t.Fatalf("en-US alias = %q, want en", got)
 	}
-	for _, tc := range []struct{ voice, language string }{{"st_m1", "en-GB"}, {"bf_emma", "en-US"}, {"st_m1", "zh"}} {
+	for _, tc := range []struct{ voice, language string }{{"st_m1", "en-GB"}, {"voice:en-gb-emma", "en-US"}, {"st_m1", "zh"}} {
 		if got := CanonicalRetainedLanguageCode(tc.voice, tc.language); got == "en" {
 			t.Fatalf("unexpected alias normalization for %s/%s", tc.voice, tc.language)
 		}
@@ -282,18 +306,83 @@ func TestParseVoiceResponseBadJSON(t *testing.T) {
 	}
 }
 
-func TestNanoLiveCatalogMetadataAndLocaleValidation(t *testing.T) {
-	raw := json.RawMessage(`{"voices":[{"code":"nano:bf_emma","engine":"nano","language_code":"en","preview_url":"https://example.com/emma.mp3"},{"code":"nano:bf_emma","engine":"hosted","language_code":"en"},{"code":"nano:am_liam","engine":"nano","language_code":"de"}]}`)
-	rows, err := parseVoiceResponse(raw)
-	if err != nil || len(rows) != 1 || rows[0].ID != "nano:bf_emma" || rows[0].PreviewURL != "https://example.com/emma.mp3" {
-		t.Fatalf("unexpected catalog %v %v", rows, err)
+func TestEnglishPublicIDsAndValidatedSubmissionIDs(t *testing.T) {
+	neutral := "voice:en-us-heart"
+	if !IsEnglishVoice(neutral) || PublicVoiceID(neutral) != neutral {
+		t.Fatal("neutral English ID should be recognized unchanged")
 	}
-	for _, tc := range []struct {
-		v, lang string
-		ok      bool
-	}{{"nano:bf_emma", "en-GB", true}, {"nano:bf_emma", "en-US", false}, {"nano:bf_emma", "fr", false}, {"nano:af_heart", "en-US", true}, {"nano:bf_fake", "en", false}, {"M1+a", "uk", true}} {
-		if IsRetainedVoiceLanguagePair(tc.v, tc.lang) != tc.ok {
-			t.Errorf("wrong admission for %s/%s", tc.v, tc.lang)
+	if !IsEnglishVoice("fixture:af_heart") || PublicVoiceID("fixture:af_heart") != neutral {
+		t.Fatal("known legacy suffix should normalize for public display")
+	}
+	if PublicVoiceID("voice:it-it-giulia") != "voice:it-it-giulia" || IsEnglishVoice("unknown:unrelated") {
+		t.Fatal("non-English and unrelated IDs should remain distinct")
+	}
+
+	rows := legacyEnglishFixtures("fixture", "fixture")
+	raw, err := json.Marshal(map[string]any{"voices": rows, "total_count": len(rows)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := ParseHostedCatalog(raw)
+	if err != nil {
+		t.Fatalf("complete synthetic live catalog should parse: %v", err)
+	}
+	if catalog.English != EnglishNamed || len(catalog.Voices) != 28 {
+		t.Fatalf("unexpected parsed live catalog: mode=%s rows=%d", catalog.English, len(catalog.Voices))
+	}
+	if got := catalog.SubmissionVoiceID(neutral); got != "fixture:af_heart" {
+		t.Fatalf("neutral submission ID = %q, want exact live wire ID", got)
+	}
+	if got := catalog.SubmissionVoiceID("fixture:af_heart"); got != "fixture:af_heart" {
+		t.Fatalf("current wire submission ID = %q", got)
+	}
+	if got := catalog.SubmissionVoiceID("other:af_heart"); got != "" {
+		t.Fatalf("wrong-prefix legacy ID resolved to %q", got)
+	}
+	if got := catalog.SubmissionVoiceID("voice:en-us-unknown"); got != "" {
+		t.Fatalf("unknown English public ID resolved to %q", got)
+	}
+	if got := catalog.SubmissionVoiceID("voice:it-it-giulia"); got != "voice:it-it-giulia" {
+		t.Fatalf("non-English ID changed to %q", got)
+	}
+
+	for _, mutate := range []func([]map[string]any) []map[string]any{
+		func(rows []map[string]any) []map[string]any { return rows[:len(rows)-1] },
+		func(rows []map[string]any) []map[string]any {
+			rows[0]["gender"] = "male"
+			return rows
+		},
+		func(rows []map[string]any) []map[string]any {
+			rows[0]["code"] = "different:" + englishVoiceSpecs[0].wireSuffix
+			return rows
+		},
+		func(rows []map[string]any) []map[string]any {
+			rows[0]["engine"] = "other"
+			return rows
+		},
+		func(rows []map[string]any) []map[string]any {
+			rows[0]["code"] = "fixture:unrelated"
+			return rows
+		},
+		func(rows []map[string]any) []map[string]any {
+			rows[0]["code"] = "voice:en-us-alloy"
+			rows[0]["engine"] = "hosted"
+			return rows
+		},
+	} {
+		copyRows := make([]map[string]any, len(rows))
+		for i, row := range rows {
+			copyRows[i] = make(map[string]any, len(row))
+			for key, value := range row {
+				copyRows[i][key] = value
+			}
+		}
+		mutated, err := json.Marshal(map[string]any{"voices": mutate(copyRows), "total_count": len(copyRows)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseHostedCatalog(mutated); err == nil {
+			t.Fatal("invalid or partial English live catalog was accepted")
 		}
 	}
 }
@@ -304,19 +393,22 @@ func TestHostedCatalogRequiresCompleteNeutralVoicePairs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := parseHostedCatalog(raw)
+	catalog, err := ParseHostedCatalog(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if catalog.English != EnglishNano || catalog.LanguageDefaults != nil || len(catalog.Voices) != 321 {
+	if catalog.English != EnglishNamed || catalog.LanguageDefaults != nil || len(catalog.Voices) != 321 {
 		t.Fatalf("unexpected neutral catalog: mode=%s defaults=%v rows=%d", catalog.English, catalog.LanguageDefaults != nil, len(catalog.Voices))
 	}
 	counts := map[string]int{}
 	for _, voice := range catalog.Voices {
 		counts[voice.Engine]++
 	}
-	if counts["nano"] != 28 || counts["hosted"] != 293 {
+	if counts["hosted"] != 321 {
 		t.Fatalf("unexpected engine categories: %+v", counts)
+	}
+	if got := catalog.SubmissionVoiceID("voice:en-us-heart"); got != "voice:en-us-heart" {
+		t.Fatalf("neutral-only catalog submission ID = %q", got)
 	}
 	italian := FilterVoices(catalog.Voices, "it", "")
 	if len(italian) != 6 {
@@ -336,7 +428,7 @@ func TestHostedCatalogAcceptsActivePolicySubsetAndRejectsInvalidRows(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if catalog, err := parseHostedCatalog(partialRaw); err != nil || len(catalog.Voices) != len(partial) {
+	if catalog, err := ParseHostedCatalog(partialRaw); err != nil || len(catalog.Voices) != len(partial) {
 		t.Fatalf("active policy subset was rejected: catalog=%v err=%v", catalog, err)
 	}
 
@@ -369,7 +461,7 @@ func TestHostedCatalogAcceptsActivePolicySubsetAndRejectsInvalidRows(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := parseHostedCatalog(raw); err == nil {
+		if _, err := ParseHostedCatalog(raw); err == nil {
 			t.Fatal("invalid catalog mutation was accepted")
 		}
 	}
@@ -384,7 +476,7 @@ func TestNamedLocaleAndLanguagePairsAreExact(t *testing.T) {
 		{"voice:es-es-noa", "es-ES", true}, {"voice:es-es-noa", "es-MX", false},
 		{"voice:es-mx-lalo", "es-MX", true}, {"voice:es-mx-lalo", "es-ES", false},
 		{"voice:no-no-hanne", "no", true}, {"st_m1", "it", false}, {"st_m1", "uk", true},
-		{"retired:default", "it", false}, {"nano:bf_emma", "en-GB", true}, {"nano:bf_emma", "en-US", false},
+		{"retired:default", "it", false}, {"voice:en-gb-emma", "en-GB", true}, {"voice:en-gb-emma", "en-US", false},
 	} {
 		if got := IsRetainedVoiceLanguagePair(tc.voice, tc.language); got != tc.ok {
 			t.Errorf("pair %s/%s = %v, want %v", tc.voice, tc.language, got, tc.ok)

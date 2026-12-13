@@ -12,11 +12,11 @@ func TestConfigShowResolved(t *testing.T) {
 	home := t.TempDir()
 	r := runCLI(t, append(
 		envForTest(home, "", "ttsb_test_abc"),
-		"TTSBUDDY_VOICE=bf_emma",
+		"TTSBUDDY_VOICE=voice:en-gb-emma",
 	), "config")
 	assertExitCode(t, r, 0)
 	// Should show resolved value from env
-	assertContains(t, r.Stdout, "bf_emma", "stdout")
+	assertContains(t, r.Stdout, "voice:en-gb-emma", "stdout")
 	// Key should be redacted
 	assertContains(t, r.Stdout, "ttsb_aaaaaaaa_...", "stdout")
 	assertNotContains(t, r.Stdout, strings.Repeat("b", 48), "stdout should not contain secret")
@@ -31,7 +31,7 @@ func TestConfigDirFlagOverridesEnvAndDoesNotFallBack(t *testing.T) {
 		"TTSBUDDY_CONFIG_DIR=" + envDir,
 	}
 
-	r := runCLI(t, env, "--config-dir", flagDir, "config", "set", "voice", "nano:bf_emma")
+	r := runCLI(t, env, "--config-dir", flagDir, "config", "set", "voice", "voice:en-gb-emma")
 	assertExitCode(t, r, 0)
 	if _, err := os.Stat(filepath.Join(flagDir, "config.json")); err != nil {
 		t.Fatalf("flag directory was not used: %v", err)
@@ -79,10 +79,10 @@ func TestConfigGetVoice(t *testing.T) {
 	home := t.TempDir()
 	r := runCLI(t, append(
 		envForTest(home, "", "ttsb_test_key"),
-		"TTSBUDDY_VOICE=am_adam",
+		"TTSBUDDY_VOICE=voice:en-us-adam",
 	), "config", "get", "voice")
 	assertExitCode(t, r, 0)
-	assertContains(t, r.Stdout, "am_adam", "stdout")
+	assertContains(t, r.Stdout, "voice:en-us-adam", "stdout")
 }
 
 func TestConfigGetKeyRedacted(t *testing.T) {
@@ -204,8 +204,35 @@ func TestConfigGetWithEnvOverride(t *testing.T) {
 	home := t.TempDir()
 	r := runCLI(t, append(
 		envForTest(home, "", "ttsb_test_key"),
-		"TTSBUDDY_VOICE=bf_emma",
+		"TTSBUDDY_VOICE=voice:en-gb-emma",
 	), "config", "get", "voice")
 	assertExitCode(t, r, 0)
-	assertContains(t, r.Stdout, "bf_emma", "stdout should show env override")
+	assertContains(t, r.Stdout, "voice:en-gb-emma", "stdout should show env override")
+}
+
+func TestConfigSetVoiceChecksLegacyIDsBeforePersisting(t *testing.T) {
+	dir := t.TempDir()
+	env := append(envForTest(t.TempDir(), "", ""), "TTSBUDDY_CONFIG_DIR="+dir)
+	offline := append(env, "TTSBUDDY_TTS_API_BASE_URL=http://127.0.0.1:1")
+	set := func(env []string, voice string, want int) {
+		t.Helper()
+		r := runCLI(t, env, "config", "set", "voice", voice)
+		assertExitCode(t, r, want)
+	}
+	checkSaved := func(want string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, "config.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertContains(t, string(data), want, "saved config")
+		assertNotContains(t, string(data), "af_heart", "saved config")
+	}
+	set(offline, " VOICE:EN-GB-EMMA ", 0)
+	set(env, "invalid:af_heart", 2)
+	set(env, "HOSTED:af_heart", 2)
+	set(offline, "hosted:af_heart", 1)
+	checkSaved("voice:en-gb-emma")
+	set(env, "hosted:af_heart", 0)
+	checkSaved("voice:en-us-heart")
 }

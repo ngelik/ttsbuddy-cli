@@ -24,7 +24,7 @@ func TestHelperProcess(t *testing.T) {
 	}
 	if os.Getenv("TTSBUDDY_TTS_API_BASE_URL") == "" {
 		liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
-			return &api.HostedCatalog{English: api.EnglishNano, Voices: api.CuratedVoices(), LanguageDefaults: map[string]api.Voice{}}, nil
+			return syntheticHostedCatalog()
 		}
 	}
 	// Find the "--" separator, everything after is CLI args
@@ -61,6 +61,55 @@ func TestHelperProcess(t *testing.T) {
 	_ = Execute()
 	// If Execute didn't os.Exit, exit 0
 	os.Exit(0)
+}
+
+func syntheticHostedCatalog() (*api.HostedCatalog, error) {
+	voices := api.CuratedVoices()
+	rows := make([]map[string]any, 0, len(voices))
+	for _, voice := range voices {
+		wireID, engine := voice.ID, "hosted"
+		if api.IsEnglishVoice(voice.ID) {
+			prefix := "af"
+			switch {
+			case voice.LocaleCode == "en-us" && voice.Gender == "Male":
+				prefix = "am"
+			case voice.LocaleCode == "en-gb" && voice.Gender == "Female":
+				prefix = "bf"
+			case voice.LocaleCode == "en-gb" && voice.Gender == "Male":
+				prefix = "bm"
+			}
+			wireID = engine + ":" + prefix + "_" + strings.ToLower(voice.Name)
+		}
+		rows = append(rows, map[string]any{
+			"code":                     wireID,
+			"name":                     voice.Name,
+			"gender":                   voice.Gender,
+			"language":                 voice.Language,
+			"language_code":            voice.LanguageCode,
+			"locale_code":              voice.LocaleCode,
+			"engine":                   engine,
+			"accent":                   voice.Accent,
+			"supported_language_codes": []string{voice.LanguageCode},
+			"is_premium":               voice.IsPremium,
+		})
+	}
+	payload, err := json.Marshal(map[string]any{
+		"voices":      rows,
+		"total_count": len(rows),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return api.ParseHostedCatalog(payload)
+}
+
+func mustSyntheticHostedCatalog(t *testing.T) *api.HostedCatalog {
+	t.Helper()
+	catalog, err := syntheticHostedCatalog()
+	if err != nil {
+		t.Fatalf("load synthetic hosted catalog: %v", err)
+	}
+	return catalog
 }
 
 // cliResult holds the output of a subprocess CLI invocation.

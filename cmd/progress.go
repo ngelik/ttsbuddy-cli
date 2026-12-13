@@ -11,21 +11,18 @@ import (
 
 func renderProgress(resp *api.TTSResponse, elapsed time.Duration) string {
 	if resp != nil && resp.Progress != nil {
-		label := resp.Progress.Message
-		if label == "" {
-			switch resp.Progress.Phase {
-			case "queued":
-				label = "Queued"
-			case "finalizing":
-				label = "Finalizing audio"
-			default:
-				label = "Processing audio"
-			}
+		phase := strings.ToLower(strings.TrimSpace(resp.Progress.Phase))
+		label := "Processing audio"
+		switch phase {
+		case "queued":
+			label = "Queued"
+		case "finalizing":
+			label = "Finalizing audio"
 		}
 		if resp.Progress.Percent != nil {
 			return fmt.Sprintf("Processing %d%%... (%s)", *resp.Progress.Percent, elapsed.Round(time.Second))
 		}
-		if strings.EqualFold(resp.Progress.Phase, "queued") || strings.EqualFold(label, "Queued") {
+		if phase == "queued" {
 			return fmt.Sprintf("Queued... (%s)", elapsed.Round(time.Second))
 		}
 		return fmt.Sprintf("%s... (%s)", label, elapsed.Round(time.Second))

@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
@@ -24,8 +23,8 @@ var webCmd = &cobra.Command{
 	Short: "Convert a webpage to speech",
 	Long: `Fetch a webpage, extract readable article text, and convert it to speech.
 
-When --voice, --language, or --speed are omitted, the backend applies your
-TTSBuddy account preferences before generating audio.`,
+When --voice, --language, or --speed are omitted, your TTSBuddy account
+preferences apply before audio generation.`,
 	Args:         exactArgs(1),
 	SilenceUsage: true,
 	PreRunE: func(cmd *cobra.Command, args []string) error {
@@ -40,9 +39,9 @@ TTSBuddy account preferences before generating audio.`,
 }
 
 func init() {
-	webCmd.Flags().StringVarP(&speakVoice, "voice", "v", "", "voice ID (backend preference when omitted)")
-	webCmd.Flags().StringVarP(&speakLanguage, "language", "l", "", "target language code (backend preference when omitted)")
-	webCmd.Flags().Float64VarP(&speakSpeed, "speed", "s", 0, "speed 0.5-1.5 (backend preference when omitted)")
+	webCmd.Flags().StringVarP(&speakVoice, "voice", "v", "", "voice ID (account preference when omitted)")
+	webCmd.Flags().StringVarP(&speakLanguage, "language", "l", "", "target language code (account preference when omitted)")
+	webCmd.Flags().Float64VarP(&speakSpeed, "speed", "s", 0, "speed 0.5-1.5 (account preference when omitted)")
 	webCmd.Flags().StringVarP(&speakOutput, "output", "o", "", "output file (- for stdout)")
 	webCmd.Flags().StringVar(&speakOutputDir, "output-dir", "", "directory for auto-named files")
 	webCmd.Flags().StringVar(&speakTimeout, "timeout", "", "poll timeout (e.g. 30s, 2m, 10m)")
@@ -85,11 +84,6 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 		if reqVoice == "" {
 			return &exitError{code: 2, msg: "voice cannot be empty"}
 		}
-		canonicalVoice := api.CanonicalVoiceID(reqVoice)
-		if canonicalVoice == "" {
-			return &exitError{code: 2, msg: "selected voice is no longer available; choose a voice-language pair from `ttsbuddy voices`"}
-		}
-		reqVoice = canonicalVoice
 	}
 	if languageExplicit {
 		reqLanguage = strings.ToLower(strings.TrimSpace(speakLanguage))
@@ -119,12 +113,18 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 		if err != nil {
 			return err
 		}
-	} else if !isRecordedDemo(resolved) && (isEnglishLanguage(reqLanguage) || strings.HasPrefix(reqVoice, "nano:")) {
+	} else if voiceExplicit {
+		var err error
+		reqVoice, err = resolveWebVoice(cmd.Context(), resolved, reqVoice)
+		if err != nil {
+			return err
+		}
+	} else if !isRecordedDemo(resolved) && isEnglishLanguage(reqLanguage) {
 		mode, err := englishModeForSubmission(cmd.Context(), resolved)
 		if err != nil {
 			return err
 		}
-		if mode == api.EnglishSupertonic && (reqLanguage == "en-gb" || strings.HasPrefix(reqVoice, "nano:")) {
+		if mode == api.EnglishLegacy && reqLanguage == "en-gb" {
 			return unavailableVoiceError()
 		}
 	}
@@ -219,11 +219,6 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 			return handleCompletedWithFreshRetry(ctx, client, req, done, resolved, false)
 		}, statusAction)
 	default:
-		if flagJSON {
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			_ = enc.Encode(resp)
-		}
-		return &exitError{code: 1, msg: fmt.Sprintf("unexpected response status: %s", resp.Status)}
+		return unknownJobStatus(resp.JobID)
 	}
 }

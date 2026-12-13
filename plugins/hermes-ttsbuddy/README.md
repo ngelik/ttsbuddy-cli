@@ -47,6 +47,12 @@ do not copy a CLI discovery result into `tts.voice` unless the picker also
 offers that pair. `ttsbuddy voices` reports CLI choices, not Hermes picker
 eligibility. `poll_timeout_seconds` must be between 30 and 1800.
 
+English picker IDs use locale and voice names, such as `voice:en-us-heart` and
+`voice:en-gb-emma`. Hermes preserves the spelling of older saved English IDs so
+the CLI can verify them against the current catalog. Non-English style IDs
+remain supported. For Norwegian, set `language: "no"` in YAML
+and select a Norwegian voice from the picker.
+
 Choose one credential route for the active profile:
 
 - **Profile secret:** set the plugin's masked `api_key` field in Hermes **Settings → Plugins**. Hermes stores it as the profile-scoped `TTSBUDDY_API_KEY`; the plugin passes it only to the TTS Buddy CLI process.

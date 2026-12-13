@@ -111,7 +111,7 @@ func handleDownloadStatus(ctx context.Context, client *api.Client, resp *api.TTS
 		}
 		return mapped
 	default:
-		mapped := structuredExitError(1, fmt.Sprintf("unexpected job status %q from API. Job ID: %s", resp.Status, jobID), "CLI_ERROR", "INVALID_RESPONSE", fmt.Sprintf("Retry: ttsbuddy download %s", jobID), true, 0)
+		mapped := structuredExitError(1, fmt.Sprintf("unexpected job status from API. Job ID: %s", jobID), "CLI_ERROR", "INVALID_RESPONSE", fmt.Sprintf("Retry: ttsbuddy download %s", jobID), true, 0)
 		mapped.action = downloadAction(jobID, downloadOutput)
 		return mapped
 	}
@@ -186,7 +186,7 @@ func downloadCompletedAudio(ctx context.Context, client *api.Client, resp *api.T
 		if resp.Audio != nil && resp.Audio.Voice != "" {
 			voice = resp.Audio.Voice
 		}
-		destPath = api.AutoFilename(voice, resolved.OutputDir)
+		destPath = api.AutoFilename(api.PublicVoiceID(voice), resolved.OutputDir)
 	}
 	if output == "" {
 		absPath, _ := filepath.Abs(destPath)
@@ -211,7 +211,7 @@ func downloadCompletedAudio(ctx context.Context, client *api.Client, resp *api.T
 }
 
 func responseWithDownload(resp *api.TTSResponse, result *downloadResult) (map[string]any, error) {
-	data, err := json.Marshal(resp)
+	data, err := json.Marshal(api.PublicTTSResponse(resp))
 	if err != nil {
 		return nil, err
 	}

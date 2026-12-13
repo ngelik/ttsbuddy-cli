@@ -11,6 +11,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -32,11 +33,11 @@ _SAFE_CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 _SAFE_JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _SAFE_IDEMPOTENCY_KEY = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _LANGUAGE_CODE = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z]{2,8})?$")
-_NANO_VOICE = re.compile(r"^nano:[ab][fm]_[a-z]+$")
-_SUPERTONIC_VOICES = frozenset({"st_m1", "st_m2", "st_m3", "st_m4", "st_m5", "st_f1", "st_f2", "st_f3", "st_f4", "st_f5"})
+_PUBLIC_VOICE = re.compile(r"^voice:([a-z]{2}(?:-[a-z]{2})?)-([a-z0-9]+(?:-[a-z0-9]+)*)$")
+_STYLE_VOICE_IDS = frozenset({"st_m1", "st_m2", "st_m3", "st_m4", "st_m5", "st_f1", "st_f2", "st_f3", "st_f4", "st_f5"})
 _RETAINED_LANGUAGES = frozenset({
     "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi",
-    "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "nl", "pl", "pt",
+    "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "nl", "no", "pl", "pt",
     "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
 })
 
@@ -87,6 +88,7 @@ class TTSBuddyProvider(TTSProvider):
         # Keep the Hermes context, not resolved settings or credentials. Hermes can dispatch
         # the same plugin code under multiple profile scopes in one process.
         self._ctx = ctx
+        self._voice_catalog_cache: dict[str, list[dict[str, Any]]] = {}
 
     @property
     def name(self) -> str:
@@ -152,33 +154,22 @@ class TTSBuddyProvider(TTSProvider):
             executable = self._resolve_executable()
             if not executable:
                 return []
-            result = self._run_cli(
-                [executable, "--json", "voices", "--offline"],
-                env=self._child_env(None),
-                timeout=5,
-            )
-            if result.returncode != 0:
-                return []
-            voices = self._parse_json(result.stdout)
-            if not isinstance(voices, list):
+            voices = self._offline_voices(executable)
+            if voices is None:
                 return []
             mapped: list[dict[str, Any]] = []
+            seen: set[str] = set()
             for voice in voices:
-                if not isinstance(voice, dict):
+                public_id = _public_voice_id(voice)
+                if not public_id or public_id in seen:
                     continue
-                voice_id = voice.get("id")
-                if not isinstance(voice_id, str):
+                code = _voice_language_code(voice)
+                if code not in _RETAINED_LANGUAGES:
                     continue
-                voice_id = voice_id.strip().lower()
-                code = voice.get("language_code")
-                if _NANO_VOICE.fullmatch(voice_id):
-                    if code != "en":
-                        continue
-                elif voice_id not in _SUPERTONIC_VOICES or code == "en" or code not in _RETAINED_LANGUAGES:
-                    continue
+                seen.add(public_id)
                 entry: dict[str, Any] = {
-                    "id": voice_id,
-                    "display": voice.get("name") if isinstance(voice.get("name"), str) and voice["name"] else voice_id,
+                    "id": public_id,
+                    "display": voice.get("name") if isinstance(voice.get("name"), str) and voice["name"] else public_id,
                 }
                 for source, target in (("language", "language"), ("gender", "gender")):
                     value = voice.get(source)
@@ -188,6 +179,94 @@ class TTSBuddyProvider(TTSProvider):
             return mapped
         except Exception:
             return []
+
+    def _offline_voices(self, executable: str) -> Optional[list[dict[str, Any]]]:
+        """Read and cache the selected binary's bundled catalog, without network access."""
+        if executable in self._voice_catalog_cache:
+            return self._voice_catalog_cache[executable]
+        try:
+            result = self._run_cli(
+                [executable, "--json", "voices", "--offline"],
+                env=self._child_env(None),
+                timeout=5,
+            )
+            if result.returncode != 0:
+                return None
+            payload = self._parse_json(result.stdout)
+            if not isinstance(payload, list):
+                return None
+            voices = [voice for voice in payload if isinstance(voice, dict)]
+            self._voice_catalog_cache[executable] = voices
+            return voices
+        except Exception:
+            return None
+
+    def _resolve_voice_selection(
+        self,
+        executable: str,
+        selected_voice: str,
+        language: str,
+    ) -> tuple[str, str]:
+        """Resolve a public picker ID to this binary's corresponding local ID."""
+        # Picker IDs are case-insensitive. Preserve saved IDs exactly so that
+        # the CLI can compare them with the deployed catalog before submission.
+        normalized = selected_voice.lower()
+        public_match = _PUBLIC_VOICE.fullmatch(normalized)
+        if public_match:
+            locale = public_match.group(1)
+            language = _language_for_voice(locale, language)
+            voices = self._offline_voices(executable)
+            if voices is None:
+                # Current binaries accept public IDs directly. If their local catalog
+                # cannot be read, leave validation to that CLI rather than blocking it.
+                return normalized, language
+            for row in voices:
+                if _public_voice_id(row) == normalized:
+                    voice_id = row.get("id")
+                    if isinstance(voice_id, str) and voice_id.strip():
+                        return voice_id.strip(), language
+            raise TTSBuddyError(
+                "That voice is no longer available. Choose a current TTS Buddy voice.",
+                code="VOICE_UNAVAILABLE",
+            )
+
+        if normalized in _STYLE_VOICE_IDS:
+            if language == "en-gb":
+                raise TTSBuddyError(
+                    "Choose a voice that supports the requested locale.",
+                    code="LANGUAGE_UNAVAILABLE",
+                )
+            return normalized, language
+
+        # Older Hermes profile settings can contain an ID from the installed CLI's
+        # former catalog. Resolve it through that same offline catalog so this file
+        # does not need backend-specific aliases.
+        if ":" in selected_voice:
+            voices = self._offline_voices(executable)
+            if voices is not None:
+                for row in voices:
+                    voice_id = row.get("id")
+                    if not isinstance(voice_id, str) or voice_id.strip() != selected_voice:
+                        continue
+                    public_id = _public_voice_id(row)
+                    public_match = _PUBLIC_VOICE.fullmatch(public_id or "")
+                    if public_match:
+                        language = _language_for_voice(public_match.group(1), language)
+                        return voice_id.strip(), language
+
+                # An upgraded binary lists only public IDs offline. Pass the original
+                # selection through so the CLI can verify its exact live catalog ID.
+                saved = re.fullmatch(r"[a-z0-9_-]+:([ab])[fm]_([a-z0-9]+)", normalized)
+                if saved:
+                    locale = "en-us" if saved[1] == "a" else "en-gb"
+                    public_id = f"voice:{locale}-{saved[2]}"
+                    if any(row.get("id") == public_id and _public_voice_id(row) == public_id for row in voices):
+                        return selected_voice, _language_for_voice(locale, language)
+
+        raise TTSBuddyError(
+            "That voice is no longer available. Choose a current TTS Buddy voice.",
+            code="VOICE_UNAVAILABLE",
+        )
 
     def synthesize(
         self,
@@ -232,18 +311,10 @@ class TTSBuddyProvider(TTSProvider):
                     code="INVALID_TIMEOUT",
                 )
             language = self._selected_language(extra)
-            selected_voice = voice.strip().lower() if isinstance(voice, str) and voice.strip() else None
+            selected_voice = voice.strip() if isinstance(voice, str) and voice.strip() else None
+            cli_voice = selected_voice
             if selected_voice:
-                nano = _NANO_VOICE.fullmatch(selected_voice)
-                if not nano and selected_voice not in _SUPERTONIC_VOICES:
-                    raise TTSBuddyError("That voice is no longer available. Choose a current TTS Buddy voice.", code="VOICE_UNAVAILABLE")
-                if nano and language:
-                    accent = "en-us" if selected_voice.startswith("nano:a") else "en-gb"
-                    if language not in ("en", accent):
-                        raise TTSBuddyError("Choose a Nano voice with the requested English accent.", code="LANGUAGE_UNAVAILABLE")
-                    language = "en"
-                if selected_voice in _SUPERTONIC_VOICES and language == "en-gb":
-                    raise TTSBuddyError("British English requires a British Nano voice.", code="LANGUAGE_UNAVAILABLE")
+                cli_voice, language = self._resolve_voice_selection(executable, selected_voice, language)
             selected_speed = self._validated_speed(speed)
 
             with tempfile.TemporaryDirectory(prefix=".ttsbuddy-hermes-", dir=str(final_path.parent)) as staging_dir:
@@ -258,8 +329,8 @@ class TTSBuddyProvider(TTSProvider):
                     "--output", staged_audio,
                     "--timeout", f"{poll_seconds}s",
                 ]
-                if selected_voice:
-                    argv.extend(("--voice", selected_voice))
+                if cli_voice:
+                    argv.extend(("--voice", cli_voice))
                 if language:
                     argv.extend(("--language", language))
 
@@ -743,6 +814,82 @@ class TTSBuddyProvider(TTSProvider):
     def _payload_job_id(payload: Mapping[str, Any]) -> Optional[str]:
         value = payload.get("job_id")
         return value if isinstance(value, str) and _SAFE_JOB_ID.fullmatch(value) else None
+
+
+def _voice_language_code(voice: Mapping[str, Any]) -> str:
+    value = voice.get("language_code")
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def _public_voice_id(voice: Mapping[str, Any]) -> Optional[str]:
+    """Return a stable picker ID from public rows or older catalog metadata."""
+    value = voice.get("id")
+    if not isinstance(value, str):
+        return None
+    voice_id = value.strip().lower()
+    code = _voice_language_code(voice)
+    if code not in _RETAINED_LANGUAGES:
+        return None
+
+    match = _PUBLIC_VOICE.fullmatch(voice_id)
+    if match:
+        locale = match.group(1)
+        if locale.split("-", 1)[0] != code:
+            return None
+        reported_locale = voice.get("locale_code")
+        if isinstance(reported_locale, str):
+            reported_locale = reported_locale.strip().lower().replace("_", "-")
+            if "-" in reported_locale and reported_locale != locale:
+                return None
+        return voice_id
+
+    if code == "en":
+        locale = _english_voice_locale(voice)
+        name = voice.get("name")
+        slug = _voice_name_slug(name) if isinstance(name, str) else ""
+        if locale and slug:
+            return f"voice:{locale}-{slug}"
+        return None
+
+    # Keep non-English style IDs supported by existing Hermes profiles.
+    if voice_id in _STYLE_VOICE_IDS:
+        return voice_id
+    return None
+
+
+def _english_voice_locale(voice: Mapping[str, Any]) -> Optional[str]:
+    for key in ("locale_code", "accent"):
+        value = voice.get(key)
+        if not isinstance(value, str):
+            continue
+        normalized = value.strip().lower().replace("_", "-")
+        if normalized in {"en-us", "en-gb"}:
+            return normalized
+    language = voice.get("language")
+    if isinstance(language, str):
+        normalized = language.strip().lower()
+        if "american" in normalized:
+            return "en-us"
+        if "british" in normalized:
+            return "en-gb"
+    return None
+
+
+def _voice_name_slug(value: str) -> str:
+    normalized = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "-", normalized.lower()).strip("-")
+
+
+def _language_for_voice(locale: str, language: str) -> str:
+    primary = locale.split("-", 1)[0]
+    if language:
+        requested_primary = language.split("-", 1)[0]
+        if requested_primary != primary or ("-" in language and "-" in locale and language != locale):
+            raise TTSBuddyError(
+                "Choose a voice with the requested language and locale.",
+                code="LANGUAGE_UNAVAILABLE",
+            )
+    return primary
 
 
 def _safe_code(value: Any, default: str) -> str:

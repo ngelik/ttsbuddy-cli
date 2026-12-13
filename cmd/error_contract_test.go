@@ -111,6 +111,52 @@ func TestClassifyAPIErrorPreservesServerCodeAndRecovery(t *testing.T) {
 	}
 }
 
+func TestUnsupportedVoiceErrorsHideServerExamplesAndGiveSafeRecovery(t *testing.T) {
+	cases := []struct {
+		code, reason, message, next string
+	}{
+		{
+			code:    "UNSUPPORTED_VOICE",
+			reason:  "VOICE_UNAVAILABLE",
+			message: "the requested voice is unavailable. Choose a supported voice from ttsbuddy voices.",
+			next:    "Run ttsbuddy voices --json, choose a supported voice, then submit the original text with a fresh idempotency key.",
+		},
+		{
+			code:    "UNSUPPORTED_LANGUAGE",
+			reason:  "VOICE_LANGUAGE_MISMATCH",
+			message: "the selected voice does not support the requested language or locale.",
+			next:    "Run ttsbuddy voices --json, choose a voice for the requested language, then submit the original text with a fresh idempotency key.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			const privateExample = "private-provider-example-123"
+			apiErr := &api.APIResponseError{
+				StatusCode: http.StatusBadRequest,
+				Response: api.TTSResponse{Error: &api.APIError{
+					Code:    tc.code,
+					Message: "unsupported: " + privateExample,
+				}},
+			}
+			mapped := classifyAPIError(apiErr, http.StatusBadRequest)
+			payload := structuredErrorPayload(mapped)
+			if mapped.serverCode != tc.code || mapped.reason != tc.reason || mapped.msg != tc.message || mapped.nextAction != tc.next || mapped.retryable || mapped.action != nil {
+				t.Fatalf("mapped=%#v", mapped)
+			}
+			encoded, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(encoded), privateExample) {
+				t.Fatalf("server example leaked: %s", encoded)
+			}
+			if payload.Error.ServerCode != tc.code || payload.Error.Retryable || payload.Error.Action != nil {
+				t.Fatalf("unsafe public payload: %#v", payload.Error)
+			}
+		})
+	}
+}
+
 func TestClassifyJobPersistenceFailureStopsAndSanitizesRecovery(t *testing.T) {
 	const requestID = "11111111-1111-4111-8111-111111111111"
 	const privateDetail = "provider-task-secret-987"

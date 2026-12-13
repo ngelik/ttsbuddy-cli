@@ -121,7 +121,7 @@ func TestDemoScriptRealKeyModeDefaultsAPIURLAndRedactsKey(t *testing.T) {
 	stubEnv := string(logBytes)
 	assertContains(t, stubEnv, "TTSBUDDY_API_URL=https://www.ttsbuddy.com/v1/agent-tts", "stub env")
 	assertContains(t, stubEnv, "TTSBUDDY_API_KEY=ttsb_real_secretvalue", "stub env")
-	assertContains(t, stubEnv, "--voice nano:af_heart --language en --speed 1.0", "paid English request")
+	assertContains(t, stubEnv, "--voice voice:en-us-heart --language en --speed 1.0", "paid English request")
 	if strings.Contains(stubEnv, "--key ttsb_real_secretvalue") {
 		t.Fatalf("real credential was exposed in CLI args:\n%s", stubEnv)
 	}

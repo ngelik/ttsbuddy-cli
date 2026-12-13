@@ -132,7 +132,7 @@ func TestSaveAndLoad(t *testing.T) {
 
 	original := &Config{
 		APIKey:       "ttsb_abcd1234_secret123",
-		DefaultVoice: "bf_emma",
+		DefaultVoice: "voice:en-gb-emma",
 		DefaultSpeed: 0.8,
 		PollTimeout:  "5m",
 	}
@@ -179,7 +179,7 @@ func TestSetAndGet(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 
-	if err := Set("voice", "am_michael"); err != nil {
+	if err := Set("voice", "voice:en-us-michael"); err != nil {
 		t.Fatalf("Set voice: %v", err)
 	}
 
@@ -187,8 +187,8 @@ func TestSetAndGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.DefaultVoice != "am_michael" {
-		t.Errorf("voice: got %q, want %q", cfg.DefaultVoice, "am_michael")
+	if cfg.DefaultVoice != "voice:en-us-michael" {
+		t.Errorf("voice: got %q, want %q", cfg.DefaultVoice, "voice:en-us-michael")
 	}
 }
 
@@ -312,21 +312,21 @@ func TestResolvePrecedence(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 
-	// Config file has voice=af_bella
-	cfg := &Config{DefaultVoice: "af_bella"}
+	// Config file has voice=voice:en-us-bella
+	cfg := &Config{DefaultVoice: "voice:en-us-bella"}
 
 	// Env var overrides config
-	t.Setenv("TTSBUDDY_VOICE", "bf_emma")
+	t.Setenv("TTSBUDDY_VOICE", "voice:en-gb-emma")
 
 	resolved, _ := Resolve(cfg, FlagValues{})
-	if resolved.Voice != "bf_emma" {
+	if resolved.Voice != "voice:en-gb-emma" {
 		t.Errorf("env should override config: got %q", resolved.Voice)
 	}
 
 	// Flag overrides env
-	flagVoice := "am_adam"
+	flagVoice := "voice:en-us-adam"
 	resolved, _ = Resolve(cfg, FlagValues{Voice: &flagVoice})
-	if resolved.Voice != "am_adam" {
+	if resolved.Voice != "voice:en-us-adam" {
 		t.Errorf("flag should override env: got %q", resolved.Voice)
 	}
 }
@@ -511,7 +511,7 @@ func TestGetAllKeys(t *testing.T) {
 
 	cfg := &Config{
 		APIKey:        "ttsb_abc_secret",
-		DefaultVoice:  "bf_emma",
+		DefaultVoice:  "voice:en-gb-emma",
 		DefaultSpeed:  0.8,
 		PollTimeout:   "5m",
 		OutputDir:     "/tmp",
@@ -534,7 +534,7 @@ func TestGetAllKeys(t *testing.T) {
 	}
 
 	val, _ = Get(loaded, "voice")
-	if val != "bf_emma" {
+	if val != "voice:en-gb-emma" {
 		t.Errorf("voice: got %q", val)
 	}
 
@@ -593,7 +593,7 @@ func TestAtomicWriteNoTempLeftover(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 
-	cfg := &Config{DefaultVoice: "af_heart"}
+	cfg := &Config{DefaultVoice: "voice:en-us-heart"}
 	if err := Save(cfg); err != nil {
 		t.Fatal(err)
 	}

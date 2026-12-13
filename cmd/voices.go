@@ -24,8 +24,8 @@ var voicesCmd = &cobra.Command{
 	Short: "List available TTS voices",
 	Long: `List available TTS voices.
 
-By default, fetches the currently deployed catalog. Use --offline for the bundled
-Nano inventory when disconnected. --all also requests the live catalog.
+By default, fetches the currently deployed catalog. Use --offline for the
+bundled voice inventory when disconnected. --all also requests the live catalog.
 
 Use --language and --engine to filter the catalog. Use --recommended to
 return one deterministic voice within those filters.`,
@@ -98,7 +98,7 @@ func init() {
 	voicesCmd.Flags().BoolVar(&voicesOffline, "offline", false, "list the bundled catalog without checking availability")
 	voicesCmd.MarkFlagsMutuallyExclusive("offline", "all")
 	voicesCmd.Flags().StringVar(&voicesLanguage, "language", "", "filter by language code")
-	voicesCmd.Flags().StringVar(&voicesEngine, "engine", "", "filter by TTS engine")
+	voicesCmd.Flags().StringVar(&voicesEngine, "engine", "", "filter by voice engine")
 	voicesCmd.Flags().BoolVar(&voicesRecommended, "recommended", false, "return one deterministic recommended voice")
 	rootCmd.AddCommand(voicesCmd)
 }

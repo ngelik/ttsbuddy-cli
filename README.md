@@ -23,13 +23,13 @@ brew upgrade ngelik/tap/ttsbuddy
 
 **Binaries** — download the [latest release](https://github.com/ngelik/ttsbuddy-cli/releases/latest) for macOS or Linux (Apple Silicon/ARM64 or x86-64), then put `ttsbuddy` on your `PATH`. Releases include checksums, signed checksum bundles, SBOMs, and GitHub provenance attestations.
 
-**Go source build (pinned fallback)** — prefer Homebrew or an official release binary. If you need to install from Go source, pin both versions to the same release. The linker value omits the leading `v` so the CLI sends the compatible version in its live-catalog User-Agent:
+**Go source install** — install the current tagged version with Go, or pin the version used by your project.
 
 ```bash
-go install -ldflags='-X github.com/ngelik/ttsbuddy-cli/cmd.Version=0.19.0' github.com/ngelik/ttsbuddy-cli/cmd/ttsbuddy@v0.19.0
+go install github.com/ngelik/ttsbuddy-cli/cmd/ttsbuddy@latest
 ```
 
-Keep the linker version (`0.19.0`) and module version (`v0.19.0`) in sync. For this release, `go install ...@latest` embeds `v0.19.0` in the CLI version and live voice discovery returns `CATALOG_UNAVAILABLE`. Add your `GOBIN` directory (by default, `$(go env GOPATH)/bin`) to `PATH` if needed.
+For a reproducible install, replace `@latest` with a release tag such as `@v0.21.0`. The CLI reads the module version from Go build information. Add your `GOBIN` directory (by default, `$(go env GOPATH)/bin`) to `PATH` if needed.
 
 Check the version and which installation your shell uses:
 
@@ -39,7 +39,7 @@ type -a ttsbuddy
 ttsbuddy voices --language en --recommended --json
 ```
 
-The `voices` command is a live-catalog smoke check: it should return one English voice record and does not submit synthesis or use plan quota. If it returns `CATALOG_UNAVAILABLE`, check network access and the installed version; Go installs should use the pinned command above.
+The `voices` command is a live-catalog smoke check: it should return one English voice record and does not submit synthesis or use plan quota. If it returns `CATALOG_UNAVAILABLE`, check network access and confirm that your shell is using the intended version.
 
 ## Quick start
 
@@ -85,7 +85,22 @@ ttsbuddy status "$JOB_ID" --watch --json
 ttsbuddy download "$JOB_ID" --output recovered.mp3 --json
 ```
 
-For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. Voice availability is versioned. Discover a recommendation with the same installed CLI you will use to synthesize, for example `ttsbuddy voices --language fr --recommended --json`; use `--all` to inspect its full live catalog or `--offline` to inspect the bundled inventory. The English and French examples use `jq` to select the returned ID. Pass that ID with its matching language when you need reproducible settings. If a language query returns no voice, do not substitute an ID copied from another CLI/catalog version. Existing recordings remain available through `status` and `download`.
+## Voice IDs and JSON output
+
+Use `ttsbuddy voices` from the same installed CLI that will submit the request.
+Pass the voice ID and language from one row. If no voice is returned, check
+the live catalog with `--all`. The `--offline` inventory cannot confirm availability.
+For REST requests, choose a row from the [REST catalog](https://www.ttsbuddy.com/api/v1/voices)
+and use its `code` and `language_code`. CLI IDs can differ from REST codes.
+
+For `speak` and `web`, `--json` prints job details without downloading audio.
+Add `--output file.mp3` to save the file too. The CLI displays public voice IDs
+in `audio.voice` and `config get voice` and omits `audio.effective_engine`,
+`audio.native_voice` and `audio.model_revision`. You can still use the job ID
+with `status` and `download` to recover an existing recording.
+
+`speak` uses CLI configuration. `web` uses account preferences for each of
+`--voice`, `--language` and `--speed` that you omit.
 
 ## Commands
 
