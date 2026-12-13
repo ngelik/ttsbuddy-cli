@@ -151,9 +151,11 @@ if "voices" in argv:
         print("unexpected online catalog", file=sys.stderr)
         sys.exit(3)
     print(json.dumps([
-        {"id": "nano:am_liam", "name": "Liam", "language": "American English", "language_code": "en", "gender": "Male"},
+        {"id": "demo:am_liam", "name": "Liam", "language": "American English", "language_code": "en", "locale_code": "en-us", "accent": "en-US", "engine": "demo", "gender": "Male"},
+        {"id": "demo:af_heart", "name": "Heart", "language": "American English", "language_code": "en", "locale_code": "en-us", "accent": "en-US", "engine": "demo", "gender": "Female"},
+        {"id": "demo:bf_emma", "name": "Emma", "language": "British English", "language_code": "en", "locale_code": "en-gb", "accent": "en-GB", "engine": "demo", "gender": "Female"},
         {"id": "st_m1", "name": "Old English", "language_code": "en"},
-        {"id": "st_f1", "name": "Camille", "language": "French", "language_code": "fr", "gender": "Female"},
+        {"id": "st_f1", "name": "Camille", "language": "French", "language_code": "fr", "locale_code": "fr", "engine": "hosted", "gender": "Female"},
         {"id": "af_heart", "name": "Retired", "language": "American English", "gender": "Female"},
         {"id": "bf_emma", "name": "Retired British", "language": "English", "gender": "Female"},
     ]))
@@ -597,9 +599,11 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("retain the receipt and remove temporary authentication state", receipt_out)
 
         self.record.write_text("", encoding="utf-8")
+        # Let the mock interpreter start and record its call before the five-second stall.
+        mock_timeout = 1.0
         with self._call_env(FAKE_MODE="deletion_timeout"), \
                 profile_scope("alpha", {}), \
-                mock.patch.object(cli_module, "_DELETE_TIMEOUT_SECONDS", 0.05):
+                mock.patch.object(cli_module, "_DELETE_TIMEOUT_SECONDS", mock_timeout):
             timeout_rc, timeout_out, _ = self._dispatch_registered_cli(
                 context, ["account", "delete", "status", "--challenge-id", challenge],
             )
@@ -612,7 +616,7 @@ class ProviderTests(unittest.TestCase):
         self.record.write_text("", encoding="utf-8")
         with self._call_env(FAKE_MODE="deletion_timeout_after_receipt", FAKE_DELETION_STATE="completed",
                             FAKE_DELETION_LOCAL_RECEIPT_SAVED="false"), \
-                profile_scope("alpha", {}), mock.patch.object(cli_module, "_DELETE_TIMEOUT_SECONDS", 0.05):
+                profile_scope("alpha", {}), mock.patch.object(cli_module, "_DELETE_TIMEOUT_SECONDS", mock_timeout):
             completed_timeout_rc, completed_timeout_out, _ = self._dispatch_registered_cli(
                 context, ["account", "delete", "status", "--challenge-id", challenge],
             )
@@ -633,13 +637,14 @@ class ProviderTests(unittest.TestCase):
             TTSBUDDY_EXECUTION_CONTEXT="robot",
             TTSBUDDY_TTS_API_BASE_URL="https://demo.example.invalid",
         ), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_profile_alpha"}):
-            output = self._synthesize(voice="nano:am_liam", speed=0.9, format="opus")
+            output = self._synthesize(voice="voice:en-us-liam", speed=0.9, format="opus")
 
         self.assertEqual(output, str((self.root / "speech.mp3").absolute()))
         self.assertEqual(Path(output).read_bytes(), b"ID3-test-audio")
         calls = self._calls()
-        self.assertEqual(len(calls), 1, "a failed/uncertain synthesis must not trigger an outer retry")
-        call = calls[0]
+        self.assertEqual(len(calls), 2, "only one offline lookup and one synthesis are expected")
+        self.assertIn("--offline", calls[0]["argv"])
+        call = calls[-1]
         argv = call["argv"]
         self.assertEqual(call["stdin"], "Hello from Hermes")
         self.assertIn("speak", argv)
@@ -647,7 +652,7 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("--output", argv)
         self.assertIn("--json", argv)
         self.assertEqual(argv[argv.index("--execution-context") + 1], "agent")
-        self.assertEqual(argv[argv.index("--voice") + 1], "nano:am_liam")
+        self.assertEqual(argv[argv.index("--voice") + 1], "demo:am_liam")
         self.assertEqual(argv[argv.index("--speed") + 1], "0.9")
         self.assertEqual(argv[argv.index("--timeout") + 1], "30s")
         self.assertRegex(argv[argv.index("--idempotency-key") + 1], provider_module._SAFE_IDEMPOTENCY_KEY)
@@ -703,7 +708,9 @@ class ProviderTests(unittest.TestCase):
             self.assertTrue(self.provider.is_available())
             voices = self.provider.list_voices()
         self.assertEqual(voices, [
-            {"id": "nano:am_liam", "display": "Liam", "language": "American English", "gender": "Male"},
+            {"id": "voice:en-us-liam", "display": "Liam", "language": "American English", "gender": "Male"},
+            {"id": "voice:en-us-heart", "display": "Heart", "language": "American English", "gender": "Female"},
+            {"id": "voice:en-gb-emma", "display": "Emma", "language": "British English", "gender": "Female"},
             {"id": "st_f1", "display": "Camille", "language": "French", "gender": "Female"},
         ])
         calls = self._calls()
@@ -727,9 +734,30 @@ class ProviderTests(unittest.TestCase):
 
     def test_american_english_alias_is_canonicalized_for_retained_voice(self):
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
-            self._synthesize(path=self.root / "american-english.mp3", voice="nano:am_liam", language="en-US")
-        call = self._calls()[0]
+            self._synthesize(path=self.root / "american-english.mp3", voice="voice:en-us-liam", language="en-US")
+        call = self._calls()[-1]
+        self.assertEqual(call["argv"][call["argv"].index("--voice") + 1], "demo:am_liam")
         self.assertEqual(call["argv"][call["argv"].index("--language") + 1], "en")
+
+    def test_legacy_profile_voice_is_resolved_from_offline_catalog(self):
+        with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+            self._synthesize(path=self.root / "legacy-profile.mp3", voice="demo:af_heart", language="en-US")
+        calls = self._calls()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--offline", calls[0]["argv"])
+        self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--voice") + 1], "demo:af_heart")
+        self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--language") + 1], "en")
+
+    def test_upgraded_binary_validates_original_saved_identity(self):
+        rows = [{"id": "voice:en-gb-emma", "language_code": "en", "locale_code": "en-gb"}]
+        with mock.patch.object(self.provider, "_offline_voices", return_value=rows):
+            resolve = self.provider._resolve_voice_selection
+            self.assertEqual(resolve("cli", "demo:bf_emma", ""), ("demo:bf_emma", "en"))
+            self.assertEqual(resolve("cli", "voice:en-gb-emma", "en"), ("voice:en-gb-emma", "en"))
+            with self.assertRaises(TTSBuddyError):
+                resolve("cli", "demo:bf_emma", "en-us")
+            with self.assertRaises(TTSBuddyError):
+                resolve("cli", "demo:bf_missing", "en")
 
     def test_defaults_defer_to_verified_catalog_and_selected_cli_profile(self):
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
@@ -739,7 +767,7 @@ class ProviderTests(unittest.TestCase):
                 argv = self._calls()[-1]["argv"]
                 self.assertNotIn("--voice", argv)
                 self.assertEqual(argv[argv.index("--language") + 1], language.lower())
-            for language, voice in (("en-US", "nano:bf_emma"), ("fr", "nano:af_heart")):
+            for language, voice in (("en-US", "voice:en-gb-emma"), ("fr", "voice:en-us-heart")):
                 with self.assertRaises(TTSBuddyError) as error:
                     self._synthesize(path=self.root / "incompatible.mp3", voice=voice, language=language)
                 self.assertEqual(error.exception.code, "LANGUAGE_UNAVAILABLE")
@@ -795,7 +823,7 @@ class ProviderTests(unittest.TestCase):
         target = self.root / "existing.mp3"
         original = b"preexisting user file"
         target.write_bytes(original)
-        with mock.patch.object(tts_tool, "_load_tts_config", return_value={"provider": "ttsbuddy", "voice": "nano:af_heart"}), \
+        with mock.patch.object(tts_tool, "_load_tts_config", return_value={"provider": "ttsbuddy", "voice": "demo:af_heart"}), \
                 mock.patch.object(tts_tool_plugins, "_lookup_plugin_provider", return_value=self.provider), \
                 mock.patch.object(self.provider, "synthesize", wraps=self.provider.synthesize) as synthesize, \
                 self._call_env(FAKE_MODE="quota"), \

@@ -12,8 +12,8 @@ func TestVoicesCurated(t *testing.T) {
 	r := runCLI(t, nil, "voices", "--offline")
 	assertExitCode(t, r, 0)
 	assertContains(t, r.Stdout, "st_m1", "stdout")
-	assertContains(t, r.Stdout, "nano:af_heart", "stdout")
-	assertContains(t, r.Stdout, "nano:bf_emma", "stdout")
+	assertContains(t, r.Stdout, "voice:en-us-heart", "stdout")
+	assertContains(t, r.Stdout, "voice:en-gb-emma", "stdout")
 }
 
 func TestVoicesCuratedShowsLocalizedStyleNames(t *testing.T) {
@@ -32,21 +32,21 @@ func TestVoicesJSON(t *testing.T) {
 	assertExitCode(t, r, 0)
 	assertValidJSON(t, r.Stdout)
 	assertContains(t, r.Stdout, "st_m1", "stdout")
-	assertContains(t, r.Stdout, "nano:af_heart", "stdout")
+	assertContains(t, r.Stdout, "voice:en-us-heart", "stdout")
 }
 
 func TestVoicesOfflineNoBrokenConfig(t *testing.T) {
 	r := runCLI(t, []string{"HOME=/nonexistent"}, "voices", "--offline")
 	assertExitCode(t, r, 0)
 	assertContains(t, r.Stdout, "st_m1", "stdout")
-	assertContains(t, r.Stdout, "nano:af_heart", "stdout")
+	assertContains(t, r.Stdout, "voice:en-us-heart", "stdout")
 }
 
 func TestVoicesAllUnavailableDoesNotGuessTheEnglishCatalog(t *testing.T) {
 	r := runCLI(t, []string{"HOME=/nonexistent", "TTSBUDDY_TTS_API_BASE_URL=http://127.0.0.1:1"}, "voices", "--all", "--json")
 	assertExitCode(t, r, 1)
 	assertContains(t, r.Stdout, "CATALOG_UNAVAILABLE", "stdout")
-	assertNotContains(t, r.Stdout, "nano:af_heart", "stdout")
+	assertNotContains(t, r.Stdout, "voice:en-us-heart", "stdout")
 }
 
 func TestVoicesFilterByLanguageAndEngine(t *testing.T) {
@@ -67,7 +67,7 @@ func TestVoicesFilterByLanguageAndEngine(t *testing.T) {
 }
 
 func TestVoicesRecommendedReturnsOneValidPair(t *testing.T) {
-	r := runCLI(t, nil, "voices", "--offline", "--language", "en", "--engine", "nano", "--recommended", "--json")
+	r := runCLI(t, nil, "voices", "--offline", "--language", "en", "--engine", "hosted", "--recommended", "--json")
 	assertExitCode(t, r, 0)
 	var voices []api.Voice
 	if err := json.Unmarshal([]byte(r.Stdout), &voices); err != nil {
@@ -77,8 +77,8 @@ func TestVoicesRecommendedReturnsOneValidPair(t *testing.T) {
 		t.Fatalf("recommended output returned %d voices, want 1", len(voices))
 	}
 	voice := voices[0]
-	if voice.ID != "nano:af_heart" || voice.LanguageCode != "en" || voice.Engine != "nano" {
-		t.Fatalf("recommended voice = %+v, want nano:af_heart/en/nano", voice)
+	if voice.ID != "voice:en-us-heart" || voice.LanguageCode != "en" || voice.Engine != "hosted" {
+		t.Fatalf("recommended voice = %+v, want voice:en-us-heart/en/hosted", voice)
 	}
 	if voice.MinSpeed == nil || *voice.MinSpeed != api.AcceptedSpeedMin ||
 		voice.MaxSpeed == nil || *voice.MaxSpeed != api.AcceptedSpeedMax ||

@@ -85,7 +85,22 @@ ttsbuddy status "$JOB_ID" --watch --json
 ttsbuddy download "$JOB_ID" --output recovered.mp3 --json
 ```
 
-For `speak` and `web`, `--json` alone returns the API response without downloading; add `--output` to save a file. `speak` uses CLI configuration, while `web` uses account preferences unless you pass `--voice`, `--language`, or `--speed`. Voice availability is versioned. Discover a recommendation with the same installed CLI you will use to synthesize, for example `ttsbuddy voices --language fr --recommended --json`; use `--all` to inspect its full live catalog or `--offline` to inspect the bundled inventory. The English and French examples use `jq` to select the returned ID. Pass that ID with its matching language when you need reproducible settings. If a language query returns no voice, do not substitute an ID copied from another CLI/catalog version. Existing recordings remain available through `status` and `download`.
+## Voice IDs and JSON output
+
+Use `ttsbuddy voices` from the same installed CLI that will submit the request.
+Pass the voice ID and language from one row. If no voice is returned, check
+the live catalog with `--all`. The `--offline` inventory cannot confirm availability.
+For REST requests, choose a row from the [REST catalog](https://www.ttsbuddy.com/api/v1/voices)
+and use its `code` and `language_code`. CLI IDs can differ from REST codes.
+
+For `speak` and `web`, `--json` prints job details without downloading audio.
+Add `--output file.mp3` to save the file too. The CLI displays public voice IDs
+in `audio.voice` and `config get voice` and omits `audio.effective_engine`,
+`audio.native_voice` and `audio.model_revision`. You can still use the job ID
+with `status` and `download` to recover an existing recording.
+
+`speak` uses CLI configuration. `web` uses account preferences for each of
+`--voice`, `--language` and `--speed` that you omit.
 
 ## Commands
 

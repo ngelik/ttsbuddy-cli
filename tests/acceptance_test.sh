@@ -270,7 +270,7 @@ deployed_voice=$(jq -er '.[0].id // empty' "$TB_OUT/deployed-english.json") || {
     exit 1
 }
 case "$deployed_voice" in
-    nano:af_heart) english_engine=nano; english_count=28; alternate_voice=nano:am_liam ;;
+    voice:en-us-heart) english_engine=hosted; english_count=28; alternate_voice=voice:en-us-liam ;;
     *) echo "❌ Unrecognized deployed English recommendation."; exit 1 ;;
 esac
 deployed_count=321
@@ -388,7 +388,7 @@ if [ "$voices_exit" -eq 0 ]; then
     count=$(tail -n +3 "$TB_OUT/_stdout" | wc -l | tr -d ' ')
     if [ "$count" -eq 321 ] \
         && grep -q "st_f1" "$TB_OUT/_stdout" \
-        && grep -q "nano:af_heart" "$TB_OUT/_stdout" \
+        && grep -q "voice:en-us-heart" "$TB_OUT/_stdout" \
         && grep -q "Giulia" "$TB_OUT/_stdout" \
         && ! grep -Eq '(^|[[:space:]])(F1|M1)([[:space:]]|$)' "$TB_OUT/_stdout"; then
         pass "C.1 voices (321 neutral catalog rows)"
@@ -404,10 +404,9 @@ tb voices --offline --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
 set -e
 if jq -e '
     length == 321
-    and any(.[]; .id == "nano:af_heart" and .name == "Heart" and .language_code == "en")
+    and any(.[]; .id == "voice:en-us-heart" and .name == "Heart" and .language_code == "en" and .engine == "hosted")
     and any(.[]; .id == "voice:it-it-giulia" and .name == "Giulia" and .language_code == "it")
-    and ([.[] | select(.engine == "hosted")] | length == 293)
-    and ([.[] | select(.engine == "nano")] | length == 28)
+    and ([.[] | select(.engine == "hosted")] | length == 321)
     and ([.[] | select(.language_code == "it")] | length == 6 and all(.[]; (.id | startswith("voice:"))))
     and all(.[]; .name != "F1" and .name != "M1" and (has("quality") | not))
 ' "$TB_OUT/_stdout" >/dev/null 2>&1; then
@@ -437,8 +436,8 @@ if tb voices --all --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr" &&
         ([.[] | select(.language_code == "en")] | length == $expected and all(.[]; .engine == $engine))
         and any(.[]; .id == $id and .language_code == "en")
         and length == 321
-        and ([.[] | select(.engine == "hosted")] | length == 293)
-        and ([.[] | select(.id | startswith("voice:"))] | length == 123)
+        and ([.[] | select(.engine == "hosted")] | length == 321)
+        and ([.[] | select(.id | startswith("voice:"))] | length == 151)
         and ([.[] | select(.id | startswith("st_"))] | length == 170)
         and ([.[] | select(.language_code == "it")] | length == 6 and all(.[]; (.id | startswith("voice:"))))
         and ([.[] | select(.language_code == "es" and .locale_code == "es-es")] | length == 13)
@@ -568,13 +567,13 @@ echo ""
 echo "📋 W. Webpage Tests"
 
 RUSSIAN_VOICES=(st_m1 st_m2 st_m3 st_m4 st_m5 st_f1 st_f2 st_f3 st_f4 st_f5)
-RANDOM_SUPERTONIC_VOICE="${RUSSIAN_VOICES[$((RANDOM % ${#RUSSIAN_VOICES[@]}))]}"
-echo "    🎲 Russian target voice: $RANDOM_SUPERTONIC_VOICE"
+RANDOM_RUSSIAN_VOICE="${RUSSIAN_VOICES[$((RANDOM % ${#RUSSIAN_VOICES[@]}))]}"
+echo "    🎲 Russian target voice: $RANDOM_RUSSIAN_VOICE"
 
 echo "    ⏳ waiting ${POST_DELAY}s..."
 sleep "$POST_DELAY"
 set +e
-tb web "https://www.ttsbuddy.com/docs/" --language ru --voice "$RANDOM_SUPERTONIC_VOICE" --json --no-download --timeout 10m >"$TB_OUT/web-ru.json" 2>"$TB_OUT/_stderr"
+tb web "https://www.ttsbuddy.com/docs/" --language ru --voice "$RANDOM_RUSSIAN_VOICE" --json --no-download --timeout 10m >"$TB_OUT/web-ru.json" 2>"$TB_OUT/_stderr"
 w1_exit=$?
 set -e
 if [ "$w1_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null; then
@@ -582,7 +581,7 @@ if [ "$w1_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null;
     RATE_LIMITED_COUNT=$((RATE_LIMITED_COUNT + 1))
     sleep "$POST_DELAY"
     set +e
-    tb web "https://www.ttsbuddy.com/docs/" --language ru --voice "$RANDOM_SUPERTONIC_VOICE" --json --no-download --timeout 10m >"$TB_OUT/web-ru.json" 2>"$TB_OUT/_stderr"
+    tb web "https://www.ttsbuddy.com/docs/" --language ru --voice "$RANDOM_RUSSIAN_VOICE" --json --no-download --timeout 10m >"$TB_OUT/web-ru.json" 2>"$TB_OUT/_stderr"
     w1_exit=$?
     set -e
 fi

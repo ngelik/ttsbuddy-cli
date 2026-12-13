@@ -582,9 +582,8 @@ Local voice/language/speed configuration and environment variables do not
 override those omitted `web` options.
 
 If a saved voice is unavailable, repeat discovery for the requested language
-with the same CLI version. For REST, use the API's current voice-discovery
-contract and its returned ID/language pair; do not reuse an ID from a different
-CLI catalog version.
+with the same CLI version. For REST requests, select a matching `code` and
+`language_code` from the REST catalog. A CLI `id` can differ from a REST code.
 
 ## 5. Prepare narration input
 
@@ -691,6 +690,9 @@ For synthesis, status, download, machine-readable auth commands, account deletio
 doctor, and voices, `--json` provides structured stdout; retain stderr
 separately. Completion JSON uses
 top-level `audio_url` and `job_id`, with metadata under `audio` and `stats`.
+The CLI shows public voice IDs in `audio.voice` and `config get voice`.
+It omits `audio.effective_engine`, `audio.native_voice` and `audio.model_revision`
+while preserving job state and audio URLs.
 Do not pipe `--no-download` stdout expecting a URL. `--json` with `--output -`
 is rejected. Do not combine `--no-download` with an output path: `speak` rejects
 it, while `web` skips saving. The config get/set and shell-completion commands

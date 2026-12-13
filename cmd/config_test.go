@@ -12,11 +12,11 @@ func TestConfigShowResolved(t *testing.T) {
 	home := t.TempDir()
 	r := runCLI(t, append(
 		envForTest(home, "", "ttsb_test_abc"),
-		"TTSBUDDY_VOICE=bf_emma",
+		"TTSBUDDY_VOICE=voice:en-gb-emma",
 	), "config")
 	assertExitCode(t, r, 0)
 	// Should show resolved value from env
-	assertContains(t, r.Stdout, "bf_emma", "stdout")
+	assertContains(t, r.Stdout, "voice:en-gb-emma", "stdout")
 	// Key should be redacted
 	assertContains(t, r.Stdout, "ttsb_aaaaaaaa_...", "stdout")
 	assertNotContains(t, r.Stdout, strings.Repeat("b", 48), "stdout should not contain secret")
@@ -31,7 +31,7 @@ func TestConfigDirFlagOverridesEnvAndDoesNotFallBack(t *testing.T) {
 		"TTSBUDDY_CONFIG_DIR=" + envDir,
 	}
 
-	r := runCLI(t, env, "--config-dir", flagDir, "config", "set", "voice", "nano:bf_emma")
+	r := runCLI(t, env, "--config-dir", flagDir, "config", "set", "voice", "voice:en-gb-emma")
 	assertExitCode(t, r, 0)
 	if _, err := os.Stat(filepath.Join(flagDir, "config.json")); err != nil {
 		t.Fatalf("flag directory was not used: %v", err)
@@ -79,10 +79,10 @@ func TestConfigGetVoice(t *testing.T) {
 	home := t.TempDir()
 	r := runCLI(t, append(
 		envForTest(home, "", "ttsb_test_key"),
-		"TTSBUDDY_VOICE=am_adam",
+		"TTSBUDDY_VOICE=voice:en-us-adam",
 	), "config", "get", "voice")
 	assertExitCode(t, r, 0)
-	assertContains(t, r.Stdout, "am_adam", "stdout")
+	assertContains(t, r.Stdout, "voice:en-us-adam", "stdout")
 }
 
 func TestConfigGetKeyRedacted(t *testing.T) {
@@ -204,8 +204,8 @@ func TestConfigGetWithEnvOverride(t *testing.T) {
 	home := t.TempDir()
 	r := runCLI(t, append(
 		envForTest(home, "", "ttsb_test_key"),
-		"TTSBUDDY_VOICE=bf_emma",
+		"TTSBUDDY_VOICE=voice:en-gb-emma",
 	), "config", "get", "voice")
 	assertExitCode(t, r, 0)
-	assertContains(t, r.Stdout, "bf_emma", "stdout should show env override")
+	assertContains(t, r.Stdout, "voice:en-gb-emma", "stdout should show env override")
 }

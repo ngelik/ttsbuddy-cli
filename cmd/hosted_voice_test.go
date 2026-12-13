@@ -12,28 +12,34 @@ import (
 func TestEnglishSubmissionUsesOnlyTheDeployedInventory(t *testing.T) {
 	original := liveCatalog
 	t.Cleanup(func() { liveCatalog = original })
+	baseCatalog := mustSyntheticHostedCatalog(t)
 	for _, tc := range []struct {
 		mode            api.EnglishMode
 		voice, language string
 		defaulted       bool
 		want            string
 	}{
-		{api.EnglishSupertonic, "nano:af_heart", "en", true, ""},
-		{api.EnglishSupertonic, "st_f4", "en-us", false, ""},
-		{api.EnglishSupertonic, "nano:af_heart", "en", false, ""},
-		{api.EnglishNano, "nano:af_heart", "en", true, "nano:af_heart"},
-		{api.EnglishNano, "nano:bf_emma", "en-gb", false, "nano:bf_emma"},
-		{api.EnglishNano, "st_m1", "en", false, ""},
+		{api.EnglishLegacy, "voice:en-us-heart", "en", true, ""},
+		{api.EnglishLegacy, "st_f4", "en-us", false, ""},
+		{api.EnglishLegacy, "voice:en-us-heart", "en", false, ""},
+		{api.EnglishNamed, "voice:en-us-heart", "en", true, "hosted:af_heart"},
+		{api.EnglishNamed, "voice:en-gb-emma", "en-gb", false, "hosted:bf_emma"},
+		{api.EnglishNamed, "hosted:af_heart", "en", false, "hosted:af_heart"},
+		{api.EnglishNamed, "invalid:af_heart", "en", false, ""},
+		{api.EnglishNamed, "invalid:bf_emma", "en-gb", false, ""},
+		{api.EnglishNamed, "st_m1", "en", false, ""},
 		{api.EnglishPaused, "st_m1", "en", false, ""},
-		{api.EnglishPaused, "nano:af_heart", "en", true, ""},
+		{api.EnglishPaused, "voice:en-us-heart", "en", true, ""},
 		{"", "st_m1", "en", false, ""},
-		{"", "nano:af_heart", "en", true, ""},
+		{"", "voice:en-us-heart", "en", true, ""},
 	} {
 		liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
 			if tc.mode == "" {
 				return nil, errors.New("catalog unavailable")
 			}
-			return &api.HostedCatalog{English: tc.mode, Voices: api.CuratedVoices()}, nil
+			copy := *baseCatalog
+			copy.English = tc.mode
+			return &copy, nil
 		}
 		got, lang, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, tc.voice, tc.language, 1, tc.defaulted)
 		if got != tc.want || (err != nil) != (tc.want == "") || (err == nil && lang != "en") {
@@ -45,8 +51,9 @@ func TestEnglishSubmissionUsesOnlyTheDeployedInventory(t *testing.T) {
 func TestMultilingualSubmissionUsesExactNamedPairsAndRouteDefaults(t *testing.T) {
 	previous := liveCatalog
 	t.Cleanup(func() { liveCatalog = previous })
+	catalog := mustSyntheticHostedCatalog(t)
 	liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
-		return &api.HostedCatalog{English: api.EnglishNano, Voices: api.CuratedVoices()}, nil
+		return catalog, nil
 	}
 	for _, tc := range []struct {
 		lang, voice string
@@ -71,8 +78,9 @@ func TestMultilingualSubmissionUsesExactNamedPairsAndRouteDefaults(t *testing.T)
 func TestMultilingualDefaultBeforeCatalogExtension(t *testing.T) {
 	previous := liveCatalog
 	t.Cleanup(func() { liveCatalog = previous })
+	catalog := mustSyntheticHostedCatalog(t)
 	liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
-		return &api.HostedCatalog{English: api.EnglishNano, Voices: api.CuratedVoices()}, nil
+		return catalog, nil
 	}
 	selected, lang, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, "st_m1", "it", 1.2, true)
 	if err != nil || selected != "" || lang != "it" {
@@ -85,7 +93,7 @@ func TestSubmissionValidationUsesActiveFallbackPolicyCatalog(t *testing.T) {
 	t.Cleanup(func() { liveCatalog = previous })
 	fallback := api.HostedCatalog{English: api.EnglishPaused}
 	for _, voice := range api.CuratedVoices() {
-		if voice.LanguageCode != "it" && (voice.LanguageCode != "en" || voice.Engine != "nano") {
+		if voice.LanguageCode != "it" && (voice.LanguageCode != "en" || !api.IsEnglishVoice(voice.ID)) {
 			fallback.Voices = append(fallback.Voices, voice)
 		}
 	}

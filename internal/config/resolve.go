@@ -183,8 +183,8 @@ func DefaultVoiceForLanguage(language string) string {
 	case "", "en", "en-us":
 		return DefaultVoice
 	case "en-gb":
-		return "nano:bf_emma"
+		return "voice:en-gb-emma"
 	default:
-		return "st_m1"
+		return ""
 	}
 }

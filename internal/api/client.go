@@ -404,7 +404,7 @@ func (c *Client) FetchHostedCatalog(ctx context.Context, base string) (*HostedCa
 	if err != nil {
 		return nil, err
 	}
-	return parseHostedCatalog(raw)
+	return ParseHostedCatalog(raw)
 }
 
 func (c *Client) fetchVoiceResponse(ctx context.Context, ttsAPIBaseURL string) (json.RawMessage, error) {

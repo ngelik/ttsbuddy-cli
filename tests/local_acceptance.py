@@ -1,4 +1,4 @@
-"""Exercise the installed CLI against local agent-tts and real model workers."""
+"""Exercise the installed CLI against a local agent API and voice workers."""
 
 import argparse
 import hashlib
@@ -38,7 +38,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--historical-id", help="Owner-bound local job seeded with the pre-cutover article")
     parser.add_argument("--historical-sha256", help="Original generation receipt's audio hash")
-    parser.add_argument("--historical-text", type=Path, help="Original English narration input to render with Nano")
+    parser.add_argument("--historical-text", type=Path, help="Original narration input to render with a selected public voice")
     parser.add_argument("--historical-text-sha256", help="Input hash in the original generation receipt")
     options = parser.parse_args()
     if bool(options.historical_text) != bool(options.historical_text_sha256):
@@ -85,11 +85,12 @@ def main():
             raise RuntimeError("Live discovery fell back to the bundled catalog")
         return json.loads(proc.stdout)
 
-    catalog = run("voices", "--all", "--engine", "nano", "--language", "en")
-    curated = run("voices", "--offline", "--engine", "nano", "--language", "en")
+    catalog = run("voices", "--all", "--engine", "hosted", "--language", "en")
+    curated = run("voices", "--offline", "--engine", "hosted", "--language", "en")
     ids = {v["id"] for v in catalog}
-    if len(catalog) != len(ids) or len(ids) != 28 or ids != {v["id"] for v in curated}:
-        raise RuntimeError("Live and pinned catalog must contain the same 28 Nano voices")
+    if (len(catalog) != len(ids) or len(ids) != 28 or ids != {v["id"] for v in curated}
+            or any(v.get("engine") != "hosted" or not v["id"].startswith("voice:en-") for v in catalog)):
+        raise RuntimeError("Live and pinned catalog must contain the same 28 hosted English voices")
     text = options.out / "reference.txt"
     text.write_text("Listen to a sample of this voice as it reads a sentence aloud.")
     run_id = uuid.uuid4().hex
@@ -98,7 +99,7 @@ def main():
 
     def speak(voice, language, *, replay=False, source=text, label=None):
         identity = label or voice.replace(":", "-")
-        key = f"local-nano-{run_id}-{identity}"
+        key = f"local-voice-{run_id}-{identity}"
         name = identity + ("-replay" if replay else "")
         path = options.out / (name + ".mp3")
         response = run("speak", "--file", str(source), "--voice", voice, "--language", language,
@@ -108,13 +109,13 @@ def main():
             if hashlib.sha256(original.read()).hexdigest() != digest:
                 raise RuntimeError("Downloaded CLI and provider bytes differ")
         audio = response.get("audio") or {}
-        engine, native_voice = ("nano", voice.split(":")[1]) if voice.startswith("nano:") else ("supertonic", "M1")
-        if (audio.get("effective_engine"), audio.get("native_voice")) != (engine, native_voice):
-            raise RuntimeError(f"The rendered identity for {voice} did not match its request")
+        if audio.get("voice") != voice:
+            raise RuntimeError("Returned public voice differs from the requested voice")
+        if {"effective_engine", "native_voice", "model_revision"}.intersection(audio):
+            raise RuntimeError("CLI audio metadata contains private runtime fields")
         result = {
-            "requested_voice": voice, "language": language, "job_id": response["job_id"],
-            "effective_engine": engine, "native_voice": native_voice,
-            "model_revision": audio.get("model_revision"), "output": path.name,
+            "requested_voice": voice, "returned_voice": audio["voice"], "language": language, "job_id": response["job_id"],
+            "output": path.name,
             "sha256": digest, "bytes": path.stat().st_size,
         }
         results["jobs"].append(result)
@@ -125,7 +126,7 @@ def main():
         speak(voice, "en")
     if len({job["sha256"] for job in results["jobs"]}) != len(ids):
         raise RuntimeError("Distinct requested speakers produced duplicate audio")
-    for args in [("st_m1", "en"), ("nano:bf_emma", "fr")]:
+    for args in [("st_m1", "en"), ("voice:en-gb-emma", "fr")]:
         run("speak", "invalid local selection", "--voice", args[0], "--language", args[1],
             "--no-download", expected=2)
     speak("st_m1", "fr")
@@ -143,7 +144,7 @@ def main():
         results["historical"] = {"job_id": options.historical_id, "sha256": historical_sha,
                                  "output": path.name}
         if options.historical_text:
-            new = speak("nano:af_heart", "en", source=options.historical_text, label="article-nano")
+            new = speak("voice:en-us-heart", "en", source=options.historical_text, label="article-refresh")
             if new["job_id"] == options.historical_id or new["sha256"] == historical_sha:
                 raise RuntimeError("Explicit article regeneration reused the historical job or audio")
             results["historical"]["input_sha256"] = options.historical_text_sha256
@@ -153,7 +154,7 @@ def main():
             if verify_audio(original_after) != historical_sha:
                 raise RuntimeError("Fresh regeneration altered the original recording")
         (options.out / "receipt.json").write_text(json.dumps(results, indent=2) + "\n")
-    print(f"Verified {len(ids)} Nano speakers, French control and idempotent replay.")
+    print(f"Verified {len(ids)} English voices, French control and idempotent replay.")
 
 
 if __name__ == "__main__":

@@ -157,7 +157,7 @@ func statusPoll(client *api.Client, jobID string, resolved *config.ResolvedConfi
 				delayHint = nil
 			}
 		default:
-			return &exitError{code: 1, msg: fmt.Sprintf("unexpected job status %q from API. Job ID: %s", resp.Status, jobID)}
+			return &exitError{code: 1, msg: fmt.Sprintf("unexpected job status from API. Job ID: %s", jobID)}
 		}
 		if timeoutErr := pollDelayDeadlineError(jobID, deadline, delay, delayHint); timeoutErr != nil {
 			timeoutErr.action = statusAction(jobID)
@@ -179,6 +179,11 @@ func renderStatus(resp *api.TTSResponse, jobID string, resolved *config.Resolved
 	if resp == nil {
 		return structuredExitError(1, "job status response was empty", "CLI_ERROR", "INVALID_RESPONSE", fmt.Sprintf("Retry: ttsbuddy status %s", jobID), true, 0)
 	}
+	switch resp.Status {
+	case "completed", "processing", "failed", "expired":
+	default:
+		return unknownJobStatus(jobID)
+	}
 	if resp.Status == "failed" || resp.Status == "expired" {
 		// Terminal failures use the same sanitized recovery envelope in human
 		// and JSON modes; successful response shapes remain unchanged.
@@ -197,7 +202,7 @@ func renderStatus(resp *api.TTSResponse, jobID string, resolved *config.Resolved
 	if flagJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(resp)
+		return enc.Encode(api.PublicTTSResponse(resp))
 	}
 
 	switch resp.Status {
@@ -231,7 +236,7 @@ func renderStatus(resp *api.TTSResponse, jobID string, resolved *config.Resolved
 		return nil
 
 	default:
-		return &exitError{code: 1, msg: fmt.Sprintf("Job %s: unknown status %q", jobID, resp.Status)}
+		return &exitError{code: 1, msg: fmt.Sprintf("Job %s: unknown status returned by API", jobID)}
 	}
 }
 
@@ -272,4 +277,13 @@ func asAPIErr(err error, target **api.APIResponseError) bool {
 		return asAPIErr(u.Unwrap(), target)
 	}
 	return false
+}
+
+func unknownJobStatus(jobID string) *exitError {
+	if jobID == "" {
+		return structuredExitError(1, "unknown status returned by API", "CLI_ERROR", "INVALID_RESPONSE", "Check the original request before submitting again.", false, 0)
+	}
+	mapped := structuredExitError(1, fmt.Sprintf("Job %s: unknown status returned by API", jobID), "CLI_ERROR", "INVALID_RESPONSE", fmt.Sprintf("Retry: ttsbuddy status %s", jobID), true, 0)
+	mapped.action = statusAction(jobID)
+	return mapped
 }

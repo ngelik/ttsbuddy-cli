@@ -11,7 +11,21 @@ Use a dedicated shell session with isolated paths:
 ```bash
 export TB_HOME="$(mktemp -d /tmp/ttsbuddy-manual.XXXXXX)"
 export TB_OUT="$(mktemp -d /tmp/ttsbuddy-out.XXXXXX)"
-alias tb='HOME="$TB_HOME" ttsbuddy'
+tb() { HOME="$TB_HOME" ttsbuddy "$@"; }
+```
+
+Discover current voice-language pairs from the installed CLI's live catalog.
+`jq -e` makes an empty or malformed recommendation fail immediately; do not
+substitute an ID copied from another CLI or catalog version:
+
+```bash
+recommended_voice() {
+  tb voices --language "$1" --recommended --json |
+    jq -er 'if type == "array" and length == 1 and (.[0].id | type == "string" and length > 0) then .[0].id else empty end'
+}
+ENGLISH_VOICE_ID="$(recommended_voice en)" || { echo "No recommended English voice was returned" >&2; exit 1; }
+FRENCH_VOICE_ID="$(recommended_voice fr)" || { echo "No recommended French voice was returned" >&2; exit 1; }
+RUSSIAN_VOICE_ID="$(recommended_voice ru)" || { echo "No recommended Russian voice was returned" >&2; exit 1; }
 ```
 
 Run the safe signed-out authentication subset without any API key or live request:
@@ -24,8 +38,9 @@ AUTH_ONLY=1 BINARY=bin/ttsbuddy ./tests/acceptance_test.sh
 Seed the test config explicitly:
 
 ```bash
-tb config set key 'ttsb_<real_test_key>'
-tb config set voice nano:af_heart
+: "${TTSBUDDY_API_KEY:?Set an approved isolated test credential before authenticated cases}"
+tb config set key "$TTSBUDDY_API_KEY"
+tb config set voice "$ENGLISH_VOICE_ID"
 tb config set speed 1.25
 tb config set timeout 30s
 tb config set output_dir "$TB_OUT"
@@ -50,26 +65,26 @@ For every test, capture separately:
 Recommended wrapper pattern:
 
 ```bash
-cmd='tb ...'
-sh -c "$cmd" >case.stdout 2>case.stderr; echo $? >case.exit
+tb voices --offline --json >case.stdout 2>case.stderr
+echo $? >case.exit
 ```
 
-## Local hosted Nano regression
+## Local TTS regression
 
-Start the local agent API, both model workers, and object storage. Set `TTSBUDDY_API_KEY` to the isolated test account credential. Build the CLI and verify that FFmpeg is available. Choose a new output directory so the run retains its downloaded audio and receipt.
+Start the local agent API, TTS workers, and object storage. Set `TTSBUDDY_API_KEY` to the isolated test account credential. Build the CLI and verify that FFmpeg is available. Choose a new output directory so the run retains its downloaded audio and receipt.
 
 ```bash
 make build
-python3 tests/local_nano_acceptance.py \
+python3 tests/local_acceptance.py \
   --binary bin/ttsbuddy \
   --edge http://127.0.0.1:17842/functions/v1/agent-tts \
   --runner http://127.0.0.1:17840 \
-  --out "$TB_OUT/nano"
+  --out "$TB_OUT/local-voice-regression"
 ```
 
-The harness compares the offline and live inventories, renders and decodes all 28 English speakers and a French control, and checks downloaded bytes against storage and the provider's voice identity. It also exercises rejected language/voice pairs and replays an accepted request with its original idempotency key.
+The harness compares the offline and live inventories, renders the English voices returned by the catalogs and a French control, and checks that downloaded bytes match storage and that the returned public voice ID matches the requested ID. It also exercises rejected language/voice pairs and replays an accepted request with its original idempotency key.
 
-For historical audio, seed an owner-bound copy of an existing English job in the local database and storage. Supply `--historical-id` and `--historical-sha256` from that recording. Include its original input with `--historical-text` and `--historical-text-sha256` to render a fresh Nano recording and verify that the old job still downloads byte-for-byte afterward.
+For historical audio, seed an owner-bound copy of an existing English job in the local database and storage. Supply `--historical-id` and `--historical-sha256` from that recording. Include its original input with `--historical-text` and `--historical-text-sha256` to render a fresh recording using a public English voice from the current CLI catalog and verify that the old job still downloads byte-for-byte afterward.
 
 ## Test Matrix
 
@@ -158,10 +173,10 @@ stat -c '%a %n' "$TB_HOME/.ttsbuddy" "$TB_HOME/.ttsbuddy/config.json"   # Linux:
 | B.1 | `tb config` | Resolved values shown; key redacted; speed shows `1.25`, not `1.2` | 0 |
 | B.2 | `tb config --json` | Valid JSON; key redacted | 0 |
 | B.3 | `tb config get key` | Redacted | 0 |
-| B.4 | `tb config get voice` | `nano:af_heart` | 0 |
+| B.4 | `tb config get voice` | `$ENGLISH_VOICE_ID` from live discovery | 0 |
 | B.5 | `tb config get speed` | `1.25` | 0 |
 | B.6 | `tb config get timeout` | `30s` | 0 |
-| B.7 | `tb config set voice st_m2` then `tb config get voice` | `st_m2`; reset to `nano:af_heart` | 0 |
+| B.7 | `tb config set voice "$FRENCH_VOICE_ID"` then `tb config get voice` | `$FRENCH_VOICE_ID`; reset to `$ENGLISH_VOICE_ID` | 0 |
 | B.8 | `tb config set speed 0.9` then reset to `1.25` | Set and verified | 0 |
 | B.9 | `tb config set speed 3.0` | Error: out of range | 2 |
 | B.10 | `tb config set speed 1.0junk` | Error: invalid value | 2 |
@@ -169,18 +184,18 @@ stat -c '%a %n' "$TB_HOME/.ttsbuddy" "$TB_HOME/.ttsbuddy/config.json"   # Linux:
 | B.12 | `tb config set bogus value` | Error: unknown key | 2 |
 | B.13 | `tb config set key badformat` | Error: must start with `ttsb_` | 2 |
 | B.14 | `tb config get nonexistent` | Error: unknown key | 2 |
-| B.15 | `TTSBUDDY_VOICE=st_m2 tb config get voice` | `st_m2` (env overrides config) | 0 |
+| B.15 | `TTSBUDDY_VOICE="$FRENCH_VOICE_ID" tb config get voice` | `$FRENCH_VOICE_ID` (env overrides config) | 0 |
 | B.16 | Fresh-home smoke: with a new empty HOME, `ttsbuddy version`, `ttsbuddy --help`, `ttsbuddy voices`, and `ttsbuddy completion zsh` should still work without config | All exit 0 | 0 |
 
 ### C. Voices
 
 | # | Command | Expected | Exit |
 |---|---------|----------|------|
-| C.1 | `tb voices --offline` | Bundled table includes `st_m1` with 328 voice/language pairs and localized names, for example English `nano:af_heart` as `Heart` and French `st_m1` as `Louis`; no raw `F1`/`M1` labels | 0 |
-| C.2 | `tb voices --offline --json` | Valid JSON array includes Supertonic language modes with native names and stable `st_*` IDs | 0 |
-| C.3 | `tb voices --all` | Live deployed catalog with native display names. English lists ten styles before activation, 28 speakers after activation and zero while paused. | 0 |
+| C.1 | `tb voices --offline` | Bundled table has localized display names; exact entries can vary by CLI version | 0 |
+| C.2 | `tb voices --offline --json` | Valid JSON array with the bundled inventory | 0 |
+| C.3 | `tb voices --all` | Live deployed catalog with native display names; count reflects current availability | 0 |
 | C.4 | `tb voices --all --json` | JSON from the live catalog, or a CATALOG_UNAVAILABLE error when the server is unreachable | 0 or 1 |
-| C.5 | `tb voices --language fr --json`, `tb voices --engine supertonic --recommended --json` | JSON arrays remain stable; filters are additive and recommended returns one deterministic match | 0 |
+| C.5 | `tb voices --language en --recommended --json`, `tb voices --language fr --recommended --json`, `tb voices --language ru --recommended --json` | Each language returns one current voice-language pair; stop on an empty result rather than substituting an ID | 0 |
 
 ### D. Non-POST Input Validation
 
@@ -205,7 +220,7 @@ Every command below is a POST and must be separated by ~65 seconds. Reuse output
 | P.6 | `tb speak -f "$TB_OUT/test.md" -o "$TB_OUT/t6.mp3"` | Markdown input path works | 0 |
 | P.7 | `tb speak -f "$TB_OUT/test.md" --raw -o "$TB_OUT/t7.mp3"` | Raw markdown path works | 0 |
 | P.8 | `tb speak "Stdout smoke" -o - > "$TB_OUT/t8.mp3"` | Stdout contains playable MP3 bytes; file non-empty | 0 |
-| P.9 | `tb speak "Voice speed idem" -v st_m2 -l en -s 0.7 --idempotency-key manual-test-001 -o "$TB_OUT/t9.mp3"` | Custom voice, speed, and explicit idempotency key | 0 |
+| P.9 | `tb speak "Voice speed idem" -v "$ENGLISH_VOICE_ID" -l en -s 0.8 --idempotency-key manual-test-001 -o "$TB_OUT/t9.mp3"` | Current recommended English voice, speed, and explicit idempotency key | 0 |
 | P.10 | `tb speak "Auto-name smoke" --output-dir "$TB_OUT"` | Auto-named file created matching `ttsbuddy-YYYYMMDD-HHMMSS-<voice>.mp3` | 0 |
 
 For an interrupted submission fixture, capture the JSON `error.idempotency_key`
@@ -244,7 +259,7 @@ Use the job_id captured from test P.2:
 **Assumptions:**
 - `AUTH_ONLY=1` is local and safe: it needs neither `TTSBUDDY_API_KEY` nor network access
 - Tests run against production with a key subject to rate limiting
-- Live voice catalog size is unstable; bundled offline inventory contains 328 choices
+- Live and bundled voice catalog contents can vary by CLI version and current availability
 - `--json` is the authoritative machine-output mode; combined-mode behavior that contradicts README should be recorded
 
 **Release gates:**

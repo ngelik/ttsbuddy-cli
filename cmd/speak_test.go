@@ -266,7 +266,7 @@ func TestSpeakRetriesFreshKeyForStaleCachedDownload(t *testing.T) {
 			"audio_url": audioSrv + audioPath,
 			"audio": map[string]interface{}{
 				"format": "mp3",
-				"voice":  "st_m1",
+				"voice":  "voice:en-us-heart",
 				"speed":  1.2,
 			},
 			"meta": map[string]string{"request_id": "r1", "api_version": "2026-04"},
@@ -321,7 +321,7 @@ func TestSpeakUTF16PreflightBoundaries(t *testing.T) {
 			"status":    "completed",
 			"job_id":    "utf16-job",
 			"audio_url": sameOriginAudioURL(r),
-			"audio":     map[string]interface{}{"format": "mp3", "voice": "st_m1", "speed": 1.2},
+			"audio":     map[string]interface{}{"format": "mp3", "voice": "voice:en-us-heart", "speed": 1.2},
 		})
 	}))
 
@@ -453,7 +453,7 @@ func TestSpeakJSONPreservesProgressAndStats(t *testing.T) {
 			"success":   true,
 			"status":    "completed",
 			"job_id":    "json-stats-job",
-			"audio":     map[string]string{"effective_engine": "nano", "native_voice": "af_heart", "model_revision": "74ec0d16e3271ff5db552502651ce0b98c6fe6a1"},
+			"audio":     map[string]string{"effective_engine": "private-renderer", "native_voice": "private-speaker", "model_revision": "private-revision"},
 			"audio_url": sameOriginAudioURL(r),
 			"progress": map[string]interface{}{
 				"phase": "finalizing",
@@ -474,9 +474,9 @@ func TestSpeakJSONPreservesProgressAndStats(t *testing.T) {
 	assertValidJSON(t, r.Stdout)
 	assertContains(t, r.Stdout, "\"progress\"", "stdout")
 	assertContains(t, r.Stdout, "\"stats\"", "stdout")
-	assertContains(t, r.Stdout, `"effective_engine": "nano"`, "stdout")
-	assertContains(t, r.Stdout, `"native_voice": "af_heart"`, "stdout")
-	assertContains(t, r.Stdout, `"model_revision": "74ec0d16e3271ff5db552502651ce0b98c6fe6a1"`, "stdout")
+	assertNotContains(t, r.Stdout, "private-renderer", "stdout")
+	assertNotContains(t, r.Stdout, "private-speaker", "stdout")
+	assertNotContains(t, r.Stdout, "private-revision", "stdout")
 	if r.Stderr != "" {
 		t.Errorf("--json should not write to stderr, got: %q", r.Stderr)
 	}
@@ -496,7 +496,7 @@ func TestSpeakOutputJSONDownloadsAndAddsLocalMetadata(t *testing.T) {
 			"audio_url": audioSrv + "/audio.mp3",
 			"audio": map[string]any{
 				"format":           "mp3",
-				"voice":            "st_m1",
+				"voice":            "voice:en-us-heart",
 				"speed":            1.2,
 				"duration_seconds": 4.25,
 				"duration_source":  "estimated",
@@ -565,7 +565,7 @@ func TestSpeakNoDownloadShowsFriendlyStats(t *testing.T) {
 			"audio_url": audioSrv + "/audio.mp3",
 			"audio": map[string]interface{}{
 				"format":           "mp3",
-				"voice":            "st_m1",
+				"voice":            "voice:en-us-heart",
 				"speed":            1.2,
 				"duration_seconds": 65,
 				"file_size_bytes":  int64(2048),
@@ -921,7 +921,7 @@ func TestSpeakMarkdownStrip(t *testing.T) {
 	}
 }
 
-func TestSpeakSupertonicLanguageFlag(t *testing.T) {
+func TestSpeakLocaleVoiceFlag(t *testing.T) {
 	var received map[string]interface{}
 	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
@@ -970,10 +970,10 @@ func TestSpeakCanonicalizesAmericanEnglishAliasForRetainedVoice(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "status": "completed", "job_id": "en-us-job", "audio_url": sameOriginAudioURL(r)})
 	}))
-	r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "nano:af_heart", "--language", "en-US", "--idempotency-key", "owner-retry-key", "--no-download")
+	r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "voice:en-us-heart", "--language", "en-US", "--idempotency-key", "owner-retry-key", "--no-download")
 	assertExitCode(t, r, 0)
 	receivedMu.Lock()
-	if received["voice"] != "nano:af_heart" || received["language"] != "en" {
+	if received["voice"] != "hosted:af_heart" || received["language"] != "en" {
 		t.Fatalf("request was not canonicalized: %#v", received)
 	}
 	if len(receivedKeys) != 1 || receivedKeys[0] != "owner-retry-key" {
@@ -981,7 +981,7 @@ func TestSpeakCanonicalizesAmericanEnglishAliasForRetainedVoice(t *testing.T) {
 	}
 	receivedMu.Unlock()
 	for range 2 {
-		r = runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "nano:af_heart", "--language", "en-US", "--no-download")
+		r = runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", "voice:en-us-heart", "--language", "en-US", "--no-download")
 		assertExitCode(t, r, 0)
 	}
 	receivedMu.Lock()
@@ -989,7 +989,7 @@ func TestSpeakCanonicalizesAmericanEnglishAliasForRetainedVoice(t *testing.T) {
 	if len(receivedKeys) != 3 || receivedKeys[1] == "" || receivedKeys[1] != receivedKeys[2] {
 		t.Fatalf("auto-generated idempotency key was not stable: %q", receivedKeys)
 	}
-	expectedKey := api.GenerateFromContent("hello", "nano:af_heart", 1.2, "en-us")
+	expectedKey := api.GenerateFromContent("hello", "hosted:af_heart", 1.2, "en-us")
 	if receivedKeys[1] != expectedKey {
 		t.Fatalf("auto-generated key changed from the original en-us input: got %q, want %q", receivedKeys[1], expectedKey)
 	}
@@ -1003,7 +1003,7 @@ func TestSpeakStillRejectsUnsupportedEnglishAndLanguageAliasesBeforePOST(t *test
 		}
 		http.Error(w, "unexpected request", http.StatusInternalServerError)
 	}))
-	for _, tc := range []struct{ voice, language string }{{"st_m1", "en-GB"}, {"bf_emma", "b"}, {"st_m1", "zh"}} {
+	for _, tc := range []struct{ voice, language string }{{"st_m1", "en-GB"}, {"voice:en-gb-emma", "b"}, {"st_m1", "zh"}, {"invalid:af_heart", "en"}, {"invalid:bf_emma", "en"}} {
 		t.Run(tc.voice+"-"+tc.language, func(t *testing.T) {
 			r := runCLI(t, envForTest(t.TempDir(), apiSrv, "ttsb_test_key"), "speak", "hello", "--voice", tc.voice, "--language", tc.language, "--no-download")
 			assertExitCode(t, r, 2)
@@ -1014,7 +1014,7 @@ func TestSpeakStillRejectsUnsupportedEnglishAndLanguageAliasesBeforePOST(t *test
 	}
 }
 
-func TestSpeakConfiguredSupertonicLanguage(t *testing.T) {
+func TestSpeakConfiguredLanguage(t *testing.T) {
 	var received map[string]interface{}
 	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
@@ -1053,8 +1053,8 @@ func TestSpeakRejectsRetiredVoiceBeforePOSTEvenWithFreshIdempotencyKey(t *testin
 		args []string
 		env  []string
 	}{
-		{name: "explicit retired ID with unused key", args: []string{"speak", "hello", "-v", "af_heart", "--idempotency-key", "never-seen-retired-key"}},
-		{name: "retired saved preference", args: []string{"speak", "hello"}, env: []string{"TTSBUDDY_VOICE=bf_emma"}},
+		{name: "explicit retired ID with unused key", args: []string{"speak", "hello", "-v", "voice:en-us-retired", "--idempotency-key", "never-seen-retired-key"}},
+		{name: "retired saved preference", args: []string{"speak", "hello"}, env: []string{"TTSBUDDY_VOICE=voice:en-gb-retired"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -1128,7 +1128,8 @@ func TestSpeakUnknownPollStatus(t *testing.T) {
 
 	r := runCLI(t, envForTest(home, apiSrv, "ttsb_test_key"), "speak", "hello", "--timeout", "5s")
 	assertExitCode(t, r, 1)
-	assertContains(t, r.Stderr, "unexpected", "stderr")
+	assertContains(t, r.Stderr, "unknown status", "stderr")
+	assertNotContains(t, r.Stderr, "new_thing_never_seen", "stderr")
 }
 
 // --- Stdout download tests (subprocess) ---
@@ -1160,7 +1161,7 @@ func TestMinDuration(t *testing.T) {
 func TestGetResolvedValueAllKeys(t *testing.T) {
 	r := &config.ResolvedConfig{
 		APIKey:        "ttsb_abc_secret",
-		Voice:         "bf_emma",
+		Voice:         "voice:en-gb-emma",
 		Speed:         0.8,
 		PollTimeout:   "5m",
 		OutputDir:     "/tmp",
@@ -1173,7 +1174,7 @@ func TestGetResolvedValueAllKeys(t *testing.T) {
 	}{
 		{"key", "ttsb_abc_..."},
 		{"api_key", "ttsb_abc_..."},
-		{"voice", "bf_emma"},
+		{"voice", "voice:en-gb-emma"},
 		{"speed", "0.8"},
 		{"timeout", "5m"},
 		{"output_dir", "/tmp"},
@@ -1291,8 +1292,8 @@ func TestSpeakDefaultedAndSavedVoiceDistinguished(t *testing.T) {
 		args            []string
 		voice, language string
 	}{
-		{nil, "nano:af_heart", "en"}, {[]string{"--language", "de"}, "", "de"},
-		{[]string{"--voice", "nano:bf_emma", "--language", "en-GB"}, "nano:bf_emma", "en"},
+		{nil, "hosted:af_heart", "en"}, {[]string{"--language", "de"}, "", "de"},
+		{[]string{"--voice", "voice:en-gb-emma", "--language", "en-GB"}, "hosted:bf_emma", "en"},
 	} {
 		args := append([]string{"speak", "test", "--no-download"}, tc.args...)
 		got := runCLI(t, env, args...)

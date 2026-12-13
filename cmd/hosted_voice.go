@@ -24,6 +24,19 @@ func isEnglishLanguage(language string) bool {
 	return language == "en" || language == "en-us" || language == "en-gb"
 }
 
+// Validate the original input before normalizing it for display. A familiar
+// speaker suffix alone does not authorize an arbitrary catalog prefix.
+func catalogPublicVoiceID(catalog *api.HostedCatalog, selected string) string {
+	if catalog == nil {
+		return ""
+	}
+	selected = strings.ToLower(strings.TrimSpace(selected))
+	if api.IsEnglishVoice(selected) && catalog.SubmissionVoiceID(selected) == "" {
+		return ""
+	}
+	return api.CanonicalVoiceID(selected)
+}
+
 func englishModeForSubmission(ctx context.Context, settings *config.ResolvedConfig) (api.EnglishMode, error) {
 	mode, err := liveEnglishMode(ctx, settings.TTSAPIBaseURL)
 	if err != nil {
@@ -48,13 +61,15 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 			if catalog.English == api.EnglishPaused {
 				return "", "", structuredExitError(1, "English synthesis is temporarily paused", "CLI_ERROR", "ENGLISH_PAUSED", "Retry when English synthesis is available.", true, 0)
 			}
-			if catalog.English != api.EnglishNano {
+			if catalog.English != api.EnglishNamed {
 				return "", "", unavailableVoiceError()
 			}
-			if !catalogContainsPair(catalog, voice, language) {
+			publicID := catalogPublicVoiceID(catalog, voice)
+			rawID := catalog.SubmissionVoiceID(publicID)
+			if rawID == "" || publicID == "" || !catalogContainsPair(catalog, publicID, language) {
 				return "", "", unavailableVoiceError()
 			}
-			return voice, "en", nil
+			return rawID, "en", nil
 		}
 		if defaulted {
 			// The omission is part of request identity. A replay after a routing change
@@ -65,17 +80,47 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 			}
 			return "", language, nil
 		}
-		if !catalogContainsPair(catalog, voice, language) {
+		publicID := catalogPublicVoiceID(catalog, voice)
+		rawID := catalog.SubmissionVoiceID(publicID)
+		if rawID == "" || publicID == "" || !catalogContainsPair(catalog, publicID, language) {
 			return "", "", unavailableVoiceError()
 		}
-		language = api.CanonicalRetainedLanguageCode(voice, language)
-		return api.CanonicalVoiceID(voice), language, nil
+		language = api.CanonicalRetainedLanguageCode(publicID, language)
+		return rawID, language, nil
 	}
 	language = api.CanonicalRetainedLanguageCode(voice, language)
 	if !validSubmissionVoice(settings, voice, language, speed) {
 		return "", "", unavailableVoiceError()
 	}
 	return voice, language, nil
+}
+
+func resolveWebVoice(ctx context.Context, settings *config.ResolvedConfig, voice string) (string, error) {
+	catalog, err := liveCatalog(ctx, settings.TTSAPIBaseURL)
+	if err != nil {
+		if api.IsEnglishVoice(voice) {
+			return "", structuredExitError(1, "could not verify the deployed English voice catalog", "CLI_ERROR", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all before submitting.", true, 0)
+		}
+		return "", catalogDefaultsError()
+	}
+	if catalog.English == api.EnglishPaused && api.IsEnglishVoice(voice) {
+		return "", structuredExitError(1, "English synthesis is temporarily paused", "CLI_ERROR", "ENGLISH_PAUSED", "Retry when English synthesis is available.", true, 0)
+	}
+	publicID := catalogPublicVoiceID(catalog, voice)
+	if publicID == "" {
+		return "", unavailableVoiceError()
+	}
+	rawID := catalog.SubmissionVoiceID(publicID)
+	if rawID == "" {
+		return "", unavailableVoiceError()
+	}
+	if api.IsEnglishVoice(publicID) && catalog.English != api.EnglishNamed {
+		return "", unavailableVoiceError()
+	}
+	if !catalogContainsVoice(catalog, publicID) {
+		return "", unavailableVoiceError()
+	}
+	return rawID, nil
 }
 
 func catalogContainsLanguage(catalog *api.HostedCatalog, language string) bool {
@@ -103,8 +148,7 @@ func catalogContainsPair(catalog *api.HostedCatalog, voice, language string) boo
 	if catalog == nil {
 		return false
 	}
-	id := api.CanonicalVoiceID(voice)
-	if id == "" {
+	if voice == "" {
 		return false
 	}
 	requested := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(language, "_", "-")))
@@ -113,11 +157,26 @@ func catalogContainsPair(catalog *api.HostedCatalog, voice, language string) boo
 		base, regional = requested[:index], true
 	}
 	for _, candidate := range catalog.Voices {
-		if candidate.ID != id || candidate.LanguageCode != base {
+		if candidate.ID != voice || candidate.LanguageCode != base {
 			continue
 		}
 		if !regional || candidate.LocaleCode == requested ||
 			(strings.HasPrefix(candidate.ID, "st_") && candidate.LocaleCode == base) {
+			return true
+		}
+	}
+	return false
+}
+
+func catalogContainsVoice(catalog *api.HostedCatalog, voice string) bool {
+	if catalog == nil {
+		return false
+	}
+	if voice == "" {
+		return false
+	}
+	for _, candidate := range catalog.Voices {
+		if candidate.ID == voice {
 			return true
 		}
 	}
