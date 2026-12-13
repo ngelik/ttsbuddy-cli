@@ -177,11 +177,15 @@ func IsEnglishVoice(id string) bool {
 	return ok
 }
 
-// PublicVoiceID returns a neutral English ID for known English voices. Other
-// IDs are returned unchanged so callers can preserve non-English behavior.
+// PublicVoiceID is a display projection only. Retired providers can still
+// appear on recordings, even when no current catalog row maps their IDs.
 func PublicVoiceID(id string) string {
 	if publicID, ok := englishVoiceID(id); ok {
 		return publicID
+	}
+	if namespace, value, ok := strings.Cut(id, ":"); ok &&
+		(namespace != "voice" || strings.Contains(value, ":")) {
+		return "unknown"
 	}
 	return id
 }

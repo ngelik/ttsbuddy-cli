@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/ngelik/ttsbuddy-cli/internal/api"
 	"github.com/ngelik/ttsbuddy-cli/internal/config"
@@ -90,7 +91,17 @@ var configSetCmd = &cobra.Command{
 		}
 
 		if key == "voice" {
-			value = api.CanonicalVoiceID(value)
+			// Public IDs are safe to save offline. Legacy IDs must match the
+			// current catalog before their prefix is discarded.
+			publicID := api.CanonicalVoiceID(value)
+			if api.IsEnglishVoice(value) && !strings.EqualFold(strings.TrimSpace(value), publicID) {
+				catalog, err := liveCatalog(cmd.Context(), resolvedCfg.TTSAPIBaseURL)
+				if err != nil {
+					return structuredExitError(1, "could not verify the selected voice against the live catalog", "CLI_ERROR", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all or set a public voice ID.", true, 0)
+				}
+				publicID = catalogPublicVoiceID(catalog, value)
+			}
+			value = publicID
 			if value == "" {
 				return &exitError{code: 2, msg: "unknown voice; select a voice ID from ttsbuddy voices"}
 			}

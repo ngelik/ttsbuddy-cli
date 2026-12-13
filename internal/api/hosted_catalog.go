@@ -99,7 +99,7 @@ func validateEnglishCatalogRows(rows []map[string]json.RawMessage) (englishCatal
 			}
 			seen[id] = true
 			validation.neutralCount++
-			validation.publicToWire[id] = id
+			validation.publicToWire[id] = wireID
 			continue
 		}
 
@@ -142,7 +142,7 @@ func validateEnglishCatalogRows(rows []map[string]json.RawMessage) (englishCatal
 		seen[publicID] = true
 		validation.count++
 		validation.wireCount++
-		validation.wireToPublic[id] = publicID
+		validation.wireToPublic[wireID] = publicID
 		validation.publicToWire[publicID] = wireID
 	}
 	if validation.neutralCount > 0 && validation.wireCount > 0 {
@@ -169,10 +169,11 @@ func englishPublicID(spec englishVoiceSpec) string {
 }
 
 func canonicalCatalogVoiceID(id string, currentWireIDs map[string]string) string {
-	normalized := strings.ToLower(strings.TrimSpace(id))
-	if publicID, ok := currentWireIDs[normalized]; ok {
+	trimmed := strings.TrimSpace(id)
+	if publicID, ok := currentWireIDs[trimmed]; ok {
 		return publicID
 	}
+	normalized := strings.ToLower(trimmed)
 	if _, ok := englishVoicesByID[normalized]; ok {
 		return normalized
 	}
@@ -308,7 +309,7 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 		family := "named"
 		if expected, isEnglish := englishVoicesByID[id]; isEnglish {
 			currentWireID, validated := english.publicToWire[id]
-			if !validated || (currentWireID == id && voice.Engine != "hosted") {
+			if !validated || (english.neutralCount > 0 && voice.Engine != "hosted") {
 				return nil, fmt.Errorf("hosted English catalog has no validated submission identity")
 			}
 			voice.Engine = "hosted"
@@ -344,7 +345,7 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	defaults := make(map[string]Voice, len(envelope.LanguageDefaults))
 	for language, candidate := range envelope.LanguageDefaults {
 		language = strings.ToLower(strings.TrimSpace(language))
-		id := CanonicalVoiceID(candidate.ID)
+		id := canonicalCatalogVoiceID(candidate.ID, english.wireToPublic)
 		if id == "" || !seen[id+":"+language] {
 			return nil, fmt.Errorf("hosted voice catalog has an invalid language default")
 		}

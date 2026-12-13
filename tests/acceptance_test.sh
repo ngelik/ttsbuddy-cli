@@ -7,7 +7,56 @@
 #   TTSBUDDY_API_KEY=ttsb_... ./tests/acceptance_test.sh
 #   BINARY=bin/ttsbuddy TTSBUDDY_API_KEY=ttsb_... ./tests/acceptance_test.sh
 #
-# Requires: jq, ttsbuddy binary on $PATH or BINARY set
+# Requires: jq, file, ttsbuddy binary on $PATH or BINARY set
+
+is_audio_file() {
+    local path="$1"
+    # Do not match the .mp3 extension in the filename reported by file.
+    [ -s "$path" ] && [ "$(file -b --mime-type "$path" 2>/dev/null)" = audio/mpeg ] || return 1
+    if command -v ffmpeg >/dev/null; then
+        ffmpeg -nostdin -v error -xerror -f mp3 -i "$path" -map 0:a:0 -f null - >/dev/null 2>&1
+    fi
+}
+
+# One key per test, reused across attempts. Replay stdin via a function so
+# each attempt receives the same input. A status recovery is not a new POST.
+post_with_retry() {
+    local case_id="$1" output="$2" rc delay
+    shift 2
+    set -- "$@" --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-$case_id"
+    echo "    ⏳ waiting ${POST_DELAY}s..."
+    sleep "$POST_DELAY"
+    if "$@" >"$output" 2>"$TB_OUT/_stderr"; then
+        return 0
+    else
+        rc=$?
+    fi
+
+    delay=$POST_DELAY
+    if ! grep -q '^Error: rate limited[.]' "$TB_OUT/_stderr"; then
+        # In JSON mode errors go to stdout, with retry policy in the envelope.
+        delay=$(jq -er --argjson pace "$POST_DELAY" '
+            select(.success == false and .error.reason == "RATE_LIMITED"
+                and .error.retryable == true
+                and (.error.action.type == null or .error.action.type == "retry_submission"))
+            | [.error.retry_after_seconds // 0, $pace] | max
+        ' "$output" 2>/dev/null) || return "$rc"
+        [[ "$delay" =~ ^[0-9]+$ ]] || return "$rc"
+    fi
+    if [ "$RATE_LIMITED_COUNT" -ge 2 ]; then
+        echo "    Too many rate limits. Check POST pacing."
+        return "$rc"
+    fi
+    RATE_LIMITED_COUNT=$((RATE_LIMITED_COUNT + 1))
+    echo "    🔄 rate limited, retrying after ${delay}s..."
+    sleep "$delay"
+    "$@" >"$output" 2>"$TB_OUT/_stderr"
+}
+
+# The offline harness tests source only the helpers above.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return 0
+fi
 
 set -uo pipefail
 
@@ -24,6 +73,11 @@ RATE_LIMITED_COUNT=0
 
 if ! command -v "$BINARY" &>/dev/null && [ ! -x "$BINARY" ]; then
     echo "❌ Binary not found: $BINARY"
+    exit 2
+fi
+
+if ! command -v file &>/dev/null; then
+    echo "❌ file not found. Install it first."
     exit 2
 fi
 
@@ -74,11 +128,6 @@ skip() {
     SKIP=$((SKIP + 1))
     TOTAL=$((TOTAL + 1))
     echo "  ⏭️  $1: $2"
-}
-
-is_audio_file() {
-    local path="$1"
-    [ -s "$path" ] && file "$path" 2>/dev/null | grep -qi "audio\|mpeg\|mp3\|ID3"
 }
 
 print_summary() {
@@ -169,38 +218,13 @@ run_test_json() {
     fi
 }
 
-# post_test <id> <expected_exit> <cmd...> — sleeps, runs, retries on rate limit
 post_test() {
-    local id="$1" expected="$2"
+    local id="$1" case_id="$2"
     shift 2
-
-    echo "    ⏳ waiting ${POST_DELAY}s..."
-    sleep "$POST_DELAY"
-
-    set +e
-    "$@" >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
-    local actual=$?
-    set -e
-
-    # Retry once on rate limit
-    if [ "$actual" -ne "$expected" ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null; then
-        echo "    🔄 rate limited, retrying after ${POST_DELAY}s..."
-        RATE_LIMITED_COUNT=$((RATE_LIMITED_COUNT + 1))
-        if [ "$RATE_LIMITED_COUNT" -gt 2 ]; then
-            fail "$id" "too many rate limits (>2) — pacing problem"
-            return
-        fi
-        sleep "$POST_DELAY"
-        set +e
-        "$@" >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
-        actual=$?
-        set -e
-    fi
-
-    if [ "$actual" -eq "$expected" ]; then
+    if post_with_retry "$case_id" "$TB_OUT/_stdout" "$@"; then
         pass "$id"
     else
-        fail "$id" "expected exit $expected, got $actual"
+        fail "$id" "expected exit 0, got $?"
     fi
 }
 
@@ -233,7 +257,7 @@ else
     fail "AUTH.7 email verify recovery JSON" "expected no-pending challenge recovery document"
 fi
 set +e
-TTSBUDDY_API_KEY= tb doctor --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
+TTSBUDDY_API_KEY="" tb doctor --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
 doctor_exit=$?
 set -e
 if [ "$doctor_exit" -eq 1 ] && [ ! -s "$TB_OUT/_stderr" ] && jq -e '.ready == false and (.next_actions | length) > 0' "$TB_OUT/_stdout" >/dev/null 2>&1; then
@@ -471,7 +495,7 @@ echo "📋 P. POST Tests (${POST_DELAY}s pacing, 5 tests)"
 echo "  ⚠️  Estimated ~$((POST_DELAY * 5))s (~$((POST_DELAY * 5 / 60))min)"
 
 # P.1: file save + --quiet (covers: file output, --quiet suppresses stderr)
-post_test "P.1 speak → file (quiet)" 0 tb speak "Hi" -o "$TB_OUT/t1.mp3" --quiet --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p1"
+post_test "P.1 speak → file (quiet)" p1 tb speak "Hi" -o "$TB_OUT/t1.mp3" --quiet
 file_exists=false
 stderr_empty=false
 [ -s "$TB_OUT/t1.mp3" ] && file_exists=true
@@ -483,7 +507,7 @@ else
 fi
 
 # P.2: JSON output (covers: --json mode, captures job_id for status tests)
-post_test "P.2 speak --json" 0 tb speak "Ok" --json --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p2"
+post_test "P.2 speak --json" p2 tb speak "Ok" --json
 cp "$TB_OUT/_stdout" "$TB_OUT/t2.json"
 if jq -e '.status' "$TB_OUT/t2.json" >/dev/null 2>&1; then
     JOB_ID=$(jq -r '.job_id' "$TB_OUT/t2.json")
@@ -493,22 +517,8 @@ else
 fi
 
 # P.3: stdin pipe + --no-download (covers: stdin input, URL-only output)
-echo "    ⏳ waiting ${POST_DELAY}s..."
-sleep "$POST_DELAY"
-set +e
-printf 'Go\n' | tb speak - --no-download >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
-p3_exit=$?
-set -e
-if [ "$p3_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null; then
-    echo "    🔄 rate limited, retrying after ${POST_DELAY}s..."
-    RATE_LIMITED_COUNT=$((RATE_LIMITED_COUNT + 1))
-    sleep "$POST_DELAY"
-    set +e
-    printf 'Go\n' | tb speak - --no-download >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
-    p3_exit=$?
-    set -e
-fi
-if [ "$p3_exit" -eq 0 ]; then
+speak_stdin() { printf 'Go\n' | tb speak - --no-download "$@"; }
+if post_with_retry p3 "$TB_OUT/_stdout" speak_stdin; then
     pass "P.3 stdin + no-download"
     if grep -q '^https://' "$TB_OUT/_stderr" || {
         [ "${TTSBUDDY_ALLOW_CUSTOM_API_URL:-}" = "true" ] &&
@@ -519,33 +529,19 @@ if [ "$p3_exit" -eq 0 ]; then
         fail "P.3 URL on stderr" "no URL found"
     fi
 else
-    fail "P.3 stdin + no-download" "exit $p3_exit"
+    fail "P.3 stdin + no-download" "exit $?"
 fi
 
 # P.4: markdown file (covers: -f flag, .md preprocessing)
-post_test "P.4 speak -f .md" 0 tb speak -f "$TB_OUT/test.md" -o "$TB_OUT/t4.mp3" --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p4"
-if [ -s "$TB_OUT/t4.mp3" ]; then pass "P.4 md file exists"; else fail "P.4 md file exists" "missing"; fi
+post_test "P.4 speak -f .md" p4 tb speak -f "$TB_OUT/test.md" -o "$TB_OUT/t4.mp3"
+if is_audio_file "$TB_OUT/t4.mp3"; then pass "P.4 markdown audio"; else fail "P.4 markdown audio" "missing or invalid MP3"; fi
 
 # P.5: stdout + custom voice/speed (covers: -o -, -v, -s, --idempotency-key)
-echo "    ⏳ waiting ${POST_DELAY}s..."
-sleep "$POST_DELAY"
-set +e
-tb speak "Yo" -v "$alternate_voice" -s 0.7 --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p5" -o - >"$TB_OUT/t5.mp3" 2>"$TB_OUT/_stderr"
-p5_exit=$?
-set -e
-if [ "$p5_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null; then
-    echo "    🔄 rate limited, retrying after ${POST_DELAY}s..."
-    RATE_LIMITED_COUNT=$((RATE_LIMITED_COUNT + 1))
-    sleep "$POST_DELAY"
-    set +e
-    tb speak "Yo" -v "$alternate_voice" -s 0.7 --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p5-retry" -o - >"$TB_OUT/t5.mp3" 2>"$TB_OUT/_stderr"
-    p5_exit=$?
-    set -e
-fi
-if [ "$p5_exit" -eq 0 ] && is_audio_file "$TB_OUT/t5.mp3"; then
+if post_with_retry p5 "$TB_OUT/t5.mp3" tb speak "Yo" -v "$alternate_voice" -s 0.7 -o - &&
+    is_audio_file "$TB_OUT/t5.mp3"; then
     pass "P.5 stdout + retained voice + speed"
 else
-    fail "P.5 stdout + retained voice + speed" "exit $p5_exit"
+    fail "P.5 stdout + retained voice + speed" "failed command or invalid MP3"
 fi
 
 # P.6: a fresh idempotency key must not admit a retired voice.
@@ -570,26 +566,12 @@ RUSSIAN_VOICES=(st_m1 st_m2 st_m3 st_m4 st_m5 st_f1 st_f2 st_f3 st_f4 st_f5)
 RANDOM_RUSSIAN_VOICE="${RUSSIAN_VOICES[$((RANDOM % ${#RUSSIAN_VOICES[@]}))]}"
 echo "    🎲 Russian target voice: $RANDOM_RUSSIAN_VOICE"
 
-echo "    ⏳ waiting ${POST_DELAY}s..."
-sleep "$POST_DELAY"
-set +e
-tb web "https://www.ttsbuddy.com/docs/" --language ru --voice "$RANDOM_RUSSIAN_VOICE" --json --no-download --timeout 10m >"$TB_OUT/web-ru.json" 2>"$TB_OUT/_stderr"
-w1_exit=$?
-set -e
-if [ "$w1_exit" -ne 0 ] && grep -q "rate limited" "$TB_OUT/_stderr" 2>/dev/null; then
-    echo "    🔄 rate limited, retrying after ${POST_DELAY}s..."
-    RATE_LIMITED_COUNT=$((RATE_LIMITED_COUNT + 1))
-    sleep "$POST_DELAY"
-    set +e
-    tb web "https://www.ttsbuddy.com/docs/" --language ru --voice "$RANDOM_RUSSIAN_VOICE" --json --no-download --timeout 10m >"$TB_OUT/web-ru.json" 2>"$TB_OUT/_stderr"
-    w1_exit=$?
-    set -e
-fi
-
-if [ "$w1_exit" -eq 0 ] && jq -e '.audio_url or .status_url' "$TB_OUT/web-ru.json" >/dev/null 2>&1; then
+if post_with_retry w1 "$TB_OUT/web-ru.json" tb web "https://www.ttsbuddy.com/docs/" \
+    --language ru --voice "$RANDOM_RUSSIAN_VOICE" --json --no-download --timeout 10m &&
+    jq -e '.audio_url or .status_url' "$TB_OUT/web-ru.json" >/dev/null 2>&1; then
     pass "W.1 docs webpage to Russian"
 else
-    fail "W.1 docs webpage to Russian" "exit $w1_exit or missing audio/status URL"
+    fail "W.1 docs webpage to Russian" "failed command or missing audio/status URL"
 fi
 
 if jq -e '.meta.target_language == "ru"' "$TB_OUT/web-ru.json" >/dev/null 2>&1; then
@@ -651,7 +633,7 @@ fi
 # File listing
 echo ""
 echo "📁 Output files:"
-ls -lh "$TB_OUT"/*.mp3 "$TB_OUT"/*.json 2>/dev/null | while read -r line; do echo "  $line"; done
+ls -lh "$TB_OUT"/*.mp3 "$TB_OUT"/*.json 2>/dev/null
 echo ""
 
 # ============================================================

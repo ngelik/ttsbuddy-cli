@@ -37,7 +37,7 @@ _PUBLIC_VOICE = re.compile(r"^voice:([a-z]{2}(?:-[a-z]{2})?)-([a-z0-9]+(?:-[a-z0
 _STYLE_VOICE_IDS = frozenset({"st_m1", "st_m2", "st_m3", "st_m4", "st_m5", "st_f1", "st_f2", "st_f3", "st_f4", "st_f5"})
 _RETAINED_LANGUAGES = frozenset({
     "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi",
-    "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "nl", "pl", "pt",
+    "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "nl", "no", "pl", "pt",
     "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
 })
 
@@ -208,7 +208,10 @@ class TTSBuddyProvider(TTSProvider):
         language: str,
     ) -> tuple[str, str]:
         """Resolve a public picker ID to this binary's corresponding local ID."""
-        public_match = _PUBLIC_VOICE.fullmatch(selected_voice)
+        # Picker IDs are case-insensitive. Preserve saved IDs exactly so that
+        # the CLI can compare them with the deployed catalog before submission.
+        normalized = selected_voice.lower()
+        public_match = _PUBLIC_VOICE.fullmatch(normalized)
         if public_match:
             locale = public_match.group(1)
             language = _language_for_voice(locale, language)
@@ -216,24 +219,24 @@ class TTSBuddyProvider(TTSProvider):
             if voices is None:
                 # Current binaries accept public IDs directly. If their local catalog
                 # cannot be read, leave validation to that CLI rather than blocking it.
-                return selected_voice, language
+                return normalized, language
             for row in voices:
-                if _public_voice_id(row) == selected_voice:
+                if _public_voice_id(row) == normalized:
                     voice_id = row.get("id")
                     if isinstance(voice_id, str) and voice_id.strip():
-                        return voice_id.strip().lower(), language
+                        return voice_id.strip(), language
             raise TTSBuddyError(
                 "That voice is no longer available. Choose a current TTS Buddy voice.",
                 code="VOICE_UNAVAILABLE",
             )
 
-        if selected_voice in _STYLE_VOICE_IDS:
+        if normalized in _STYLE_VOICE_IDS:
             if language == "en-gb":
                 raise TTSBuddyError(
                     "Choose a voice that supports the requested locale.",
                     code="LANGUAGE_UNAVAILABLE",
                 )
-            return selected_voice, language
+            return normalized, language
 
         # Older Hermes profile settings can contain an ID from the installed CLI's
         # former catalog. Resolve it through that same offline catalog so this file
@@ -243,21 +246,21 @@ class TTSBuddyProvider(TTSProvider):
             if voices is not None:
                 for row in voices:
                     voice_id = row.get("id")
-                    if not isinstance(voice_id, str) or voice_id.strip().lower() != selected_voice:
+                    if not isinstance(voice_id, str) or voice_id.strip() != selected_voice:
                         continue
                     public_id = _public_voice_id(row)
                     public_match = _PUBLIC_VOICE.fullmatch(public_id or "")
                     if public_match:
                         language = _language_for_voice(public_match.group(1), language)
-                        return voice_id.strip().lower(), language
+                        return voice_id.strip(), language
 
                 # An upgraded binary lists only public IDs offline. Pass the original
                 # selection through so the CLI can verify its exact live catalog ID.
-                saved = re.fullmatch(r"[a-z0-9_-]+:([ab])[fm]_([a-z0-9]+)", selected_voice)
+                saved = re.fullmatch(r"[a-z0-9_-]+:([ab])[fm]_([a-z0-9]+)", normalized)
                 if saved:
                     locale = "en-us" if saved[1] == "a" else "en-gb"
                     public_id = f"voice:{locale}-{saved[2]}"
-                    if any(row.get("id") == public_id for row in voices):
+                    if any(row.get("id") == public_id and _public_voice_id(row) == public_id for row in voices):
                         return selected_voice, _language_for_voice(locale, language)
 
         raise TTSBuddyError(
@@ -308,7 +311,7 @@ class TTSBuddyProvider(TTSProvider):
                     code="INVALID_TIMEOUT",
                 )
             language = self._selected_language(extra)
-            selected_voice = voice.strip().lower() if isinstance(voice, str) and voice.strip() else None
+            selected_voice = voice.strip() if isinstance(voice, str) and voice.strip() else None
             cli_voice = selected_voice
             if selected_voice:
                 cli_voice, language = self._resolve_voice_selection(executable, selected_voice, language)

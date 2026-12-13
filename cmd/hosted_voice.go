@@ -30,7 +30,6 @@ func catalogPublicVoiceID(catalog *api.HostedCatalog, selected string) string {
 	if catalog == nil {
 		return ""
 	}
-	selected = strings.ToLower(strings.TrimSpace(selected))
 	if api.IsEnglishVoice(selected) && catalog.SubmissionVoiceID(selected) == "" {
 		return ""
 	}

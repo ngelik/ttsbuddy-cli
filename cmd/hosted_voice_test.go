@@ -2,7 +2,10 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/ngelik/ttsbuddy-cli/internal/api"
@@ -120,4 +123,57 @@ func TestSubmissionValidationUsesActiveFallbackPolicyCatalog(t *testing.T) {
 			t.Errorf("fallback policy %+v -> %q/%q %v", tc, voice, language, err)
 		}
 	}
+}
+
+func TestEnglishSubmissionPreservesExactCatalogSpelling(t *testing.T) {
+	base := mustSyntheticHostedCatalog(t)
+	var rows []api.Voice
+	for _, v := range api.CuratedVoices() {
+		if !api.IsEnglishVoice(v.ID) {
+			continue
+		}
+		v.ID = strings.Replace(base.SubmissionVoiceID(v.ID), "hosted:", "Hosted:", 1)
+		rows = append(rows, v)
+	}
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := api.ParseHostedCatalog(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := liveCatalog
+	t.Cleanup(func() { liveCatalog = original })
+	liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) { return catalog, nil }
+	const wireID = "Hosted:af_heart"
+	for _, input := range []string{" VOICE:EN-US-HEART ", " " + wireID + " "} {
+		got, _, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, input, "en", 1, false)
+		if err != nil || got != wireID {
+			t.Errorf("submission for %q = %q, %v", input, got, err)
+		}
+		got, err = resolveWebVoice(context.Background(), &config.ResolvedConfig{}, input)
+		if err != nil || got != wireID {
+			t.Errorf("web voice for %q = %q, %v", input, got, err)
+		}
+	}
+	if got := catalogPublicVoiceID(catalog, "hosted:af_heart"); got != "" {
+		t.Errorf("non-catalog spelling accepted as %q", got)
+	}
+
+	server := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/voices" {
+			_, _ = w.Write(raw)
+			return
+		}
+		if r.Method == http.MethodPost {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["voice"] != wireID {
+				t.Errorf("POST voice = %v, err = %v", body["voice"], err)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "status": "completed", "job_id": "case-job", "audio_url": sameOriginAudioURL(r)})
+	}))
+	env := append(envForTest(t.TempDir(), server, "ttsb_test_key"), "TTSBUDDY_TTS_API_BASE_URL="+server)
+	assertExitCode(t, runCLI(t, env, "speak", "hello", "--voice", wireID, "--language", "en", "--no-download"), 0)
 }

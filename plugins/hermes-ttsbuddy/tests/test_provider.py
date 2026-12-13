@@ -748,6 +748,37 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--voice") + 1], "demo:af_heart")
         self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--language") + 1], "en")
 
+    def test_norwegian_catalog_and_explicit_language(self):
+        rows = [{"id": "voice:no-no-hanne", "name": "Hanne", "language_code": "no", "locale_code": "no-no"}]
+        with mock.patch.object(self.provider, "_offline_voices", return_value=rows), \
+                self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+            self.assertEqual(self.provider.list_voices(), [{"id": "voice:no-no-hanne", "display": "Hanne"}])
+            self._synthesize(voice="VOICE:NO-NO-HANNE", language="NO")
+            with self.assertRaises(TTSBuddyError):
+                self._synthesize(voice="voice:no-no-hanne", language="fr")
+        argv = self._calls()[-1]["argv"]
+        self.assertEqual(argv[argv.index("--voice") + 1], "voice:no-no-hanne")
+        self.assertEqual(argv[argv.index("--language") + 1], "no")
+
+    def test_exact_legacy_spelling_is_preserved_across_cli_upgrade(self):
+        saved = "Demo:bf_Emma"
+        legacy = {"id": saved, "name": "Emma", "language_code": "en", "locale_code": "en-gb"}
+        public = {**legacy, "id": "voice:en-gb-emma"}
+        with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+            with mock.patch.object(self.provider, "_offline_voices", return_value=[legacy]):
+                self._synthesize(path=self.root / "picker.mp3", voice="VOICE:EN-GB-EMMA")
+                self._synthesize(path=self.root / "legacy.mp3", voice=saved)
+                with self.assertRaises(TTSBuddyError):
+                    self._synthesize(path=self.root / "wrong.mp3", voice=saved.lower())
+            with mock.patch.object(self.provider, "_offline_voices", return_value=[public]):
+                self._synthesize(path=self.root / "upgraded.mp3", voice=saved, language="en-GB")
+        calls = self._calls()
+        self.assertEqual(len(calls), 3)
+        for call in calls:
+            argv = call["argv"]
+            self.assertEqual(argv[argv.index("--voice") + 1], saved)
+            self.assertEqual(argv[argv.index("--language") + 1], "en")
+
     def test_upgraded_binary_validates_original_saved_identity(self):
         rows = [{"id": "voice:en-gb-emma", "language_code": "en", "locale_code": "en-gb"}]
         with mock.patch.object(self.provider, "_offline_voices", return_value=rows):

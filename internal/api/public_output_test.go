@@ -68,3 +68,19 @@ func TestPublicTTSResponseNil(t *testing.T) {
 		t.Fatal("nil response should remain nil")
 	}
 }
+
+func TestPublicVoiceIDForHistoricalRecordings(t *testing.T) {
+	for input, want := range map[string]string{
+		"retired:default":       "unknown",
+		"voice:retired:speaker": "unknown",
+		"voice:no-no-hanne":     "voice:no-no-hanne",
+		"st_m1":                 "st_m1",
+		"":                      "",
+		"custom":                "custom",
+	} {
+		response := &TTSResponse{Audio: &AudioInfo{Voice: input}}
+		if got := PublicTTSResponse(response).Audio.Voice; got != want || response.Audio.Voice != input {
+			t.Errorf("voice %q displayed as %q, want %q without mutating original", input, got, want)
+		}
+	}
+}

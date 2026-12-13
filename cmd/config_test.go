@@ -209,3 +209,30 @@ func TestConfigGetWithEnvOverride(t *testing.T) {
 	assertExitCode(t, r, 0)
 	assertContains(t, r.Stdout, "voice:en-gb-emma", "stdout should show env override")
 }
+
+func TestConfigSetVoiceChecksLegacyIDsBeforePersisting(t *testing.T) {
+	dir := t.TempDir()
+	env := append(envForTest(t.TempDir(), "", ""), "TTSBUDDY_CONFIG_DIR="+dir)
+	offline := append(env, "TTSBUDDY_TTS_API_BASE_URL=http://127.0.0.1:1")
+	set := func(env []string, voice string, want int) {
+		t.Helper()
+		r := runCLI(t, env, "config", "set", "voice", voice)
+		assertExitCode(t, r, want)
+	}
+	checkSaved := func(want string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, "config.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertContains(t, string(data), want, "saved config")
+		assertNotContains(t, string(data), "af_heart", "saved config")
+	}
+	set(offline, " VOICE:EN-GB-EMMA ", 0)
+	set(env, "invalid:af_heart", 2)
+	set(env, "HOSTED:af_heart", 2)
+	set(offline, "hosted:af_heart", 1)
+	checkSaved("voice:en-gb-emma")
+	set(env, "hosted:af_heart", 0)
+	checkSaved("voice:en-us-heart")
+}
