@@ -82,10 +82,23 @@ func init() {
 func submissionRetryConfig() api.RetryConfig {
 	cfg := api.DefaultRetryConfig()
 	cfg.PreserveKey = speakIdempotencyKey != ""
+	if api.CandidateAudioEnabled() {
+		cfg.MaxRetries = 0
+	}
 	return cfg
 }
 
+func checkCandidateSubmission() error {
+	if api.CandidateAudioEnabled() && (speakIdempotencyKey == "" || speakOutput == "-" || (!flagJSON && !speakNoDownload && speakOutput == "")) {
+		return &exitError{code: 2, msg: "candidate requires a request key and explicit file output or metadata-only mode"}
+	}
+	return nil
+}
+
 func runSpeak(cmd *cobra.Command, args []string) error {
+	if err := checkCandidateSubmission(); err != nil {
+		return err
+	}
 	// 1. Use resolved config from root PersistentPreRunE, then apply speak-specific flags
 	resolved := resolvedCfg
 	if resolved == nil {
@@ -418,6 +431,9 @@ func handleCompleted(ctx context.Context, client *api.Client, resp *api.TTSRespo
 		return err
 	}
 
+	if api.CandidateAudioEnabled() && (speakNoDownload || speakOutput == "") {
+		return renderStatus(resp, resp.JobID, resolved)
+	}
 	// Bare --json mode keeps the response shape and does not download.
 	// An explicit output path opts into download metadata below.
 	if flagJSON && speakOutput == "" {
@@ -560,6 +576,12 @@ func (e *downloadFailure) Unwrap() error {
 }
 
 func validateCompletedAudioURL(resp *api.TTSResponse, resolved *config.ResolvedConfig) error {
+	if api.CandidateAudioEnabled() {
+		if api.ValidateCandidateAudio(resp.AudioURL, resp.JobID) != nil {
+			return &exitError{code: 1, msg: "invalid candidate delivery ticket"}
+		}
+		return nil
+	}
 	if resp.AudioURL == "" {
 		return &exitError{code: 1, msg: "completed but no audio URL in response"}
 	}

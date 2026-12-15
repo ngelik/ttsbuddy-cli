@@ -52,6 +52,9 @@ func init() {
 }
 
 func runWeb(cmd *cobra.Command, rawURL string) error {
+	if err := checkCandidateSubmission(); err != nil {
+		return err
+	}
 	resolved := resolvedCfg
 	if resolved == nil {
 		return structuredExitError(1, "config not loaded", "CLI_ERROR", "INVALID_CONFIGURATION", "Run ttsbuddy doctor.", false, 0)

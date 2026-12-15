@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"runtime/debug"
 
+	"github.com/ngelik/ttsbuddy-cli/internal/api"
 	"github.com/spf13/cobra"
 )
 
@@ -52,11 +53,14 @@ var versionCmd = &cobra.Command{
 	Args:  noArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if flagJSON {
-			info := map[string]string{
+			info := map[string]any{
 				"version": Version,
 				"commit":  Commit,
 				"date":    Date,
 				"go":      runtime.Version(),
+			}
+			if api.CandidateAudioReady() {
+				info["candidate_audio_ticket_v1"] = true
 			}
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")

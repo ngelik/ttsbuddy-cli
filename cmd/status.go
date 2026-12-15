@@ -82,7 +82,7 @@ func runStatus(cmd *cobra.Command, args []string) error {
 }
 
 func statusOnce(client *api.Client, jobID string, resolved *config.ResolvedConfig) error {
-	resp, _, err := client.GetStatus(context.Background(), jobID)
+	resp, _, err := client.GetStatusMetadata(context.Background(), jobID)
 	if err != nil {
 		if mapped := jobProtocolError(err, jobID, statusAction); mapped != nil {
 			return mapped
@@ -115,7 +115,7 @@ func statusPoll(client *api.Client, jobID string, resolved *config.ResolvedConfi
 			timedOut.action = statusAction(jobID)
 			return timedOut
 		}
-		resp, pollStatus, err := client.GetStatus(ctx, jobID)
+		resp, pollStatus, err := client.GetStatusMetadata(ctx, jobID)
 		if err != nil {
 			if mapped := jobProtocolError(err, jobID, statusAction); mapped != nil {
 				return mapped
@@ -173,7 +173,11 @@ func renderStatus(resp *api.TTSResponse, jobID string, resolved *config.Resolved
 		}
 		return mapped
 	}
-	if resp.Status == "completed" {
+	if api.CandidateAudioEnabled() {
+		snapshot := *resp
+		snapshot.AudioURL, snapshot.StatusURL = "", ""
+		resp = &snapshot
+	} else if resp.Status == "completed" {
 		if err := validateCompletedAudioURL(resp, resolved); err != nil {
 			return err
 		}
@@ -182,13 +186,21 @@ func renderStatus(resp *api.TTSResponse, jobID string, resolved *config.Resolved
 	if flagJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
+		if api.CandidateAudioEnabled() && resp.Status == "completed" {
+			return enc.Encode(struct {
+				*api.TTSResponse
+				Action *api.CLIAction `json:"action"`
+			}{api.PublicTTSResponse(resp), downloadAction(jobID, jobID+".mp3")})
+		}
 		return enc.Encode(api.PublicTTSResponse(resp))
 	}
 
 	switch resp.Status {
 	case "completed":
 		fmt.Fprintf(os.Stderr, "Job %s: completed\n", jobID)
-		if resp.AudioURL != "" {
+		if api.CandidateAudioEnabled() {
+			fmt.Fprintf(os.Stderr, "Download: ttsbuddy download %s --output %s.mp3\n", jobID, jobID)
+		} else if resp.AudioURL != "" {
 			fmt.Fprintf(os.Stderr, "Audio URL: %s\n", resp.AudioURL)
 		}
 		if resp.Audio != nil {
