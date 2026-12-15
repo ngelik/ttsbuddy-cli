@@ -45,6 +45,9 @@ func init() {
 }
 
 func runDownload(cmd *cobra.Command, args []string) error {
+	if api.CandidateAudioEnabled() && (downloadOutput == "" || downloadOutput == "-") {
+		return &exitError{code: 2, msg: "candidate download requires explicit file output"}
+	}
 	resolved := resolvedCfg
 	if resolved == nil {
 		return structuredExitError(1, "config not loaded", "CLI_ERROR", "INVALID_CONFIGURATION", "Run ttsbuddy doctor.", false, 0)
@@ -222,11 +225,20 @@ func responseWithDownload(resp *api.TTSResponse, result *downloadResult) (map[st
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, err
 	}
+	if api.CandidateAudioEnabled() {
+		delete(payload, "audio_url")
+		delete(payload, "status_url")
+	}
 	payload["download"] = map[string]any{"path": result.Path, "bytes": result.Bytes}
 	return payload, nil
 }
 
 func wrapDownloadFailure(ctx context.Context, jobID, outputPath, audioURL string, err error) error {
+	if api.CandidateAudioEnabled() {
+		result := structuredExitError(1, "candidate download failed", "CLI_ERROR", "DOWNLOAD_FAILED", "Check the original task before requesting another ticket.", false, 0)
+		result.action = downloadAction(jobID, outputPath)
+		return result
+	}
 	if existing, ok := err.(*exitError); ok && existing.code == 130 {
 		existing.action = interruptedDownloadAction(jobID, outputPath)
 		existing.nextAction = fmt.Sprintf("Resume with: ttsbuddy download %s", jobID)

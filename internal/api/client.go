@@ -50,6 +50,9 @@ func newAPIHTTPClient(apiURL string) *http.Client {
 	origin := apiOrigin(apiURL)
 	return &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if CandidateAudioEnabled() {
+				return http.ErrUseLastResponse
+			}
 			if len(via) >= 10 {
 				return fmt.Errorf("too many API redirects")
 			}
@@ -129,6 +132,9 @@ func parseJobResponse(resp *http.Response, requested string) (*TTSResponse, int,
 
 // Speak submits a TTS request. Returns the parsed response, HTTP status code, and any error.
 func (c *Client) Speak(ctx context.Context, req SpeakRequest, idempotencyKey string) (*TTSResponse, int, error) {
+	if CandidateAudioEnabled() && !candidateRequest(c.apiURL, idempotencyKey) {
+		return nil, 0, ErrJobEndpoint
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -162,15 +168,31 @@ func (c *Client) Speak(ctx context.Context, req SpeakRequest, idempotencyKey str
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
+		if CandidateAudioEnabled() {
+			return nil, 0, errCandidate
+		}
 		return nil, 0, fmt.Errorf("sending request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	return parseJobResponse(resp, "")
+	return taskResponse(resp, "", idempotencyKey, false)
 }
 
 // GetStatus checks job status. Returns the parsed response and any error.
 func (c *Client) GetStatus(ctx context.Context, jobID string) (*TTSResponse, int, error) {
+	return c.getStatus(ctx, jobID, false)
+}
+
+// GetStatusMetadata reads the committed candidate snapshot without issuing a
+// single-use delivery ticket. Legacy endpoints retain their original contract.
+func (c *Client) GetStatusMetadata(ctx context.Context, jobID string) (*TTSResponse, int, error) {
+	return c.getStatus(ctx, jobID, CandidateAudioEnabled())
+}
+
+func (c *Client) getStatus(ctx context.Context, jobID string, metadataOnly bool) (*TTSResponse, int, error) {
+	if CandidateAudioEnabled() && !candidateRequest(c.apiURL, jobID) {
+		return nil, 0, ErrJobEndpoint
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
@@ -186,16 +208,24 @@ func (c *Client) GetStatus(ctx context.Context, jobID string) (*TTSResponse, int
 		return nil, 0, fmt.Errorf("creating request: %w", err)
 	}
 
+	if metadataOnly {
+		query := httpReq.URL.Query()
+		query.Set("metadata_only", "true")
+		httpReq.URL.RawQuery = query.Encode()
+	}
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 	httpReq.Header.Set("User-Agent", "ttsbuddy-cli/"+c.version)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
+		if CandidateAudioEnabled() {
+			return nil, 0, errCandidate
+		}
 		return nil, 0, fmt.Errorf("sending request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	return parseJobResponse(resp, jobID)
+	return taskResponse(resp, jobID, "", metadataOnly)
 }
 
 // VerifyCredential performs the authenticated, read-only agent endpoint probe
@@ -304,6 +334,9 @@ func (c *Client) downloadAudioWithLimit(ctx context.Context, audioURL, destPath 
 // storage readiness failures before returning the first successful 200 response.
 // The caller must close the returned response body.
 func OpenDownload(ctx context.Context, audioURL, apiHost string) (*http.Response, error) {
+	if CandidateAudioEnabled() {
+		return openCandidateAudio(ctx, audioURL, &http.Transport{DisableKeepAlives: true, DisableCompression: true})
+	}
 	if err := ValidateDownloadURL(audioURL, apiHost); err != nil {
 		return nil, err
 	}
@@ -478,6 +511,13 @@ func (c *Client) fetchVoiceResponse(ctx context.Context, ttsAPIBaseURL string) (
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
+	client := &http.Client{}
+	if CandidateAudioEnabled() {
+		if !CandidateAudioReady() || ttsAPIBaseURL != os.Getenv(candidateEnv)+"/api/serverless-candidate" {
+			return nil, errCandidate
+		}
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	voiceURL := strings.TrimRight(ttsAPIBaseURL, "/") + "/api/v1/voices"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, voiceURL, nil)
 	if err != nil {
@@ -485,7 +525,7 @@ func (c *Client) fetchVoiceResponse(ctx context.Context, ttsAPIBaseURL string) (
 	}
 	httpReq.Header.Set("User-Agent", "ttsbuddy-cli/"+c.version)
 
-	resp, err := (&http.Client{}).Do(httpReq)
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("fetching voices: %w", err)
 	}
