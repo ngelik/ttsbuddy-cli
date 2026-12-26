@@ -67,6 +67,10 @@ func syntheticHostedCatalog() (*api.HostedCatalog, error) {
 	voices := api.CuratedVoices()
 	rows := make([]map[string]any, 0, len(voices))
 	for _, voice := range voices {
+		if voice.LanguageCode == "ru" {
+			rows = append(rows, map[string]any{"code": voice.ID, "name": voice.Name, "gender": voice.Gender, "language": "Russian", "language_code": "ru", "locale_code": "ru", "engine": "hosted", "sample_rate": 24000, "supported_language_codes": []string{"ru"}, "is_premium": true, "preview_url": voice.PreviewURL})
+			continue
+		}
 		wireID, engine := voice.ID, "hosted"
 		if api.IsEnglishVoice(voice.ID) {
 			prefix := "af"
@@ -94,8 +98,9 @@ func syntheticHostedCatalog() (*api.HostedCatalog, error) {
 		})
 	}
 	payload, err := json.Marshal(map[string]any{
-		"voices":      rows,
-		"total_count": len(rows),
+		"voices":            rows,
+		"total_count":       len(rows),
+		"language_defaults": map[string]string{"ru": "ru_m"},
 	})
 	if err != nil {
 		return nil, err

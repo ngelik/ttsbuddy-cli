@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os/exec"
@@ -9,13 +10,22 @@ import (
 	"testing"
 
 	"github.com/ngelik/ttsbuddy-cli/internal/api"
+	"github.com/ngelik/ttsbuddy-cli/internal/config"
 )
 
 func russianCatalog(t *testing.T, active bool) []byte {
 	t.Helper()
 	var voices []any
 	for _, voice := range api.CuratedVoices() {
-		voices = append(voices, voice)
+		if voice.LanguageCode != "ru" {
+			voices = append(voices, voice)
+		}
+	}
+	// Simulate stale pre-cutover responses. No Russian styles may leak through.
+	for _, gender := range []string{"m", "f"} {
+		for _, i := range []string{"1", "2", "3", "4", "5"} {
+			voices = append(voices, map[string]any{"code": "st_" + gender + i, "language_code": "ru", "locale_code": "ru", "language": "Russian", "engine": "hosted", "gender": gender, "name": "Retired"})
+		}
 	}
 	defaults := map[string]string{}
 	if active {
@@ -44,13 +54,13 @@ func TestRussianCatalogCompatibility(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, first := 321, "st_m1"
+		want, first := 311, ""
 		if active {
-			want, first = 323, "ru_m"
+			want, first = 313, "ru_m"
 		}
 		voices := api.FilterVoices(catalog.Voices, "RU_ru", "hosted")
 		recommendation, ok := api.RecommendedVoice(voices)
-		if len(catalog.Voices) != want || len(voices) != want-311 || !ok || recommendation.ID != first {
+		if len(catalog.Voices) != want || len(voices) != want-311 || ok != active || recommendation.ID != first {
 			t.Fatalf("active=%t got %d total, %d Russian, recommended %s", active, len(catalog.Voices), len(voices), recommendation.ID)
 		}
 		if active {
@@ -83,12 +93,13 @@ func TestRussianSpeakRequest(t *testing.T) {
 		lang, voice, speed string
 		exit               int
 	}{
-		{"legacy default", false, "ru", "", "1.2", 0},
-		{"legacy unavailable", false, "ru", "ru_f", "1.2", 2},
+		{"legacy default", false, "ru", "", "1.2", 1},
+		{"legacy unavailable", false, "ru", "ru_f", "1.2", 1},
 		{"active default", true, "ru_RU", "", "1.2", 0},
 		{"male", true, "ru-RU", "ru_m", "0.8", 0},
 		{"female", true, "ru", "ru_f", "1.5", 0},
-		{"retained", true, "ru-RU", "st_m2", "1.2", 0},
+		{"retired", true, "ru-RU", "st_m2", "1.2", 2},
+		{"alias", true, "ru", "F3", "1.2", 2},
 		{"mismatch", true, "uk", "ru_f", "1.2", 2},
 		{"slow default", true, "ru", "", "0.7", 2},
 		{"slow explicit", true, "ru", "ru_m", "0.7", 2},
@@ -120,7 +131,13 @@ func TestRussianSpeakRequest(t *testing.T) {
 			if tc.voice != "" {
 				args = append(args, "--voice", tc.voice)
 			}
-			assertExitCode(t, runCLI(t, env, args...), tc.exit)
+			result := runCLI(t, env, args...)
+			assertExitCode(t, result, tc.exit)
+			if tc.name == "retired" || tc.name == "alias" {
+				for _, id := range []string{"ru_m", "ru_f"} {
+					assertContains(t, result.Stderr, id, "stderr")
+				}
+			}
 			if (tc.exit == 0 && posts.Load() != 1) || (tc.exit != 0 && posts.Load() != 0) {
 				t.Errorf("unexpected POST count %d", posts.Load())
 			}
@@ -155,12 +172,60 @@ func TestRussianReleaseCatalog(t *testing.T) {
 		}
 		rows := catalog.Voices
 		if !active {
-			check(rows, "321")
+			check(rows, "")
 			continue
 		}
-		check(rows, "323")
-		check(rows[:322], "")
-		rows[322] = rows[321]
+		check(rows, "313")
+		check(rows[:312], "")
+		rows[312] = rows[311]
 		check(rows, "")
+	}
+}
+
+func TestWebRussianVoiceMustBeActive(t *testing.T) {
+	legacy := russianCatalog(t, false)
+	server := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/voices" || r.Method != http.MethodGet {
+			t.Error("unexpected submission")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write(legacy)
+	}))
+	env := append(envForTest(t.TempDir(), server, "ttsb_test_key"),
+		"TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1", "TTSBUDDY_TTS_API_BASE_URL="+server)
+	for _, tc := range []struct {
+		flags   []string
+		exit    int
+		message string
+	}{
+		{nil, 1, "temporarily unavailable"},
+		{[]string{"--speed", "0.7"}, 2, "0.8"},
+		{[]string{"--voice", "st_m1"}, 2, "ru_f"},
+	} {
+		args := append([]string{"web", "https://example.org/story", "--language", "ru_RU"}, tc.flags...)
+		got := runCLI(t, env, args...)
+		assertExitCode(t, got, tc.exit)
+		assertContains(t, got.Stderr, tc.message, "stderr")
+	}
+}
+
+func TestRussianLegacySelectorsNeverReachCatalog(t *testing.T) {
+	original := liveCatalog
+	t.Cleanup(func() { liveCatalog = original })
+	liveCatalog = func(context.Context, string) (*api.HostedCatalog, error) {
+		t.Fatal("unexpected catalog request")
+		return nil, nil
+	}
+	for _, style := range []string{"m", "f"} {
+		for _, number := range []string{"1", "2", "3", "4", "5"} {
+			id := style + number
+			for _, alias := range []string{id, "st_" + id, id + "_fast", id + "+a", "st_" + id + "_fast a", id + " ru_RU", id + ":ru", id + "+ru-RU"} {
+				_, _, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, alias, "ru_RU", 1.3, false)
+				if err == nil || !strings.Contains(err.Error(), "ru_m") || !strings.Contains(err.Error(), "ru_f") {
+					t.Errorf("no reselection message for %s: %v", alias, err)
+				}
+			}
+		}
 	}
 }

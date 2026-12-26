@@ -858,6 +858,35 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--voice") + 1], "demo:af_heart")
         self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--language") + 1], "en")
 
+    def test_russian_catalog_and_submission_only_use_current_voices(self):
+        rows = [
+            {"id": "ru_m", "name": "Алексей", "language_code": "ru"},
+            {"id": "ru_f", "name": "Ирина", "language_code": "ru"},
+            {"id": "st_m1", "name": "Retired", "language_code": "ru"},
+            {"id": "ru_f", "name": "Invalid", "language_code": "uk"},
+            {"id": "st_m1", "name": "Олександр", "language_code": "uk"},
+        ]
+        self.settings["language"] = "ru_RU"
+        with mock.patch.object(self.provider, "_offline_voices", return_value=rows), \
+                self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+            self.assertEqual(self.provider.list_voices(), [
+                {"id": "ru_m", "display": "Алексей"}, {"id": "ru_f", "display": "Ирина"},
+            ])
+            for alias in ("st_m1", "F3", "M1_fast", "st_f5_fast a", "F2+a", "st_f1 ru_RU"):
+                with self.assertRaises(TTSBuddyError) as caught:
+                    self._synthesize(voice=alias)
+                self.assertEqual(caught.exception.code, "VOICE_RETIRED")
+                self.assertIn("ru_f", str(caught.exception))
+            with self.assertRaises(TTSBuddyError):
+                self._synthesize(voice="ru_m", language="en")
+            with self.assertRaises(TTSBuddyError):
+                self._synthesize(speed=0.7)
+            self.assertEqual(self._calls(), [])
+            self._synthesize(voice="RU_F", language="ru-RU", speed=1.3)
+        argv = self._calls()[-1]["argv"]
+        for flag, expected in [("--voice", "ru_f"), ("--language", "ru"), ("--speed", "1.3")]:
+            self.assertEqual(argv[argv.index(flag) + 1], expected)
+
     def test_norwegian_catalog_and_explicit_language(self):
         rows = [{"id": "voice:no-no-hanne", "name": "Hanne", "language_code": "no", "locale_code": "no-no"}]
         with mock.patch.object(self.provider, "_offline_voices", return_value=rows), \

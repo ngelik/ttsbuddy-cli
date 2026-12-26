@@ -35,6 +35,9 @@ _SAFE_JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _SAFE_IDEMPOTENCY_KEY = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _LANGUAGE_CODE = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z]{2,8})?$")
 _PUBLIC_VOICE = re.compile(r"^voice:([a-z]{2}(?:-[a-z]{2})?)-([a-z0-9]+(?:-[a-z0-9]+)*)$")
+_RUSSIAN_IDS = frozenset({"ru_m", "ru_f"})
+_RETIRED_STYLE = re.compile(r"^(?:st_)?[fm][1-5](?:_fast)?(?:[+ ]a|[+: ](ru(?:[-_]ru)?))?$")
+_RUSSIAN_RESELECTION = "Your previous Russian voice is no longer available. Please choose Алексей (ru_m) or Ирина (ru_f) to continue."
 _STYLE_VOICE_IDS = frozenset({"st_m1", "st_m2", "st_m3", "st_m4", "st_m5", "st_f1", "st_f2", "st_f3", "st_f4", "st_f5"})
 _RETAINED_LANGUAGES = frozenset({
     "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi",
@@ -243,6 +246,11 @@ class TTSBuddyProvider(TTSProvider):
         # Picker IDs are case-insensitive. Preserve saved IDs exactly so that
         # the CLI can compare them with the deployed catalog before submission.
         normalized = selected_voice.lower()
+        if normalized in _RUSSIAN_IDS:
+            return normalized, _language_for_voice("ru", language)
+        legacy = _RETIRED_STYLE.fullmatch(normalized)
+        if legacy and (language == "ru" or legacy.group(1)):
+            raise TTSBuddyError(_RUSSIAN_RESELECTION, code="VOICE_RETIRED")
         public_match = _PUBLIC_VOICE.fullmatch(normalized)
         if public_match:
             locale = public_match.group(1)
@@ -346,6 +354,8 @@ class TTSBuddyProvider(TTSProvider):
             if selected_voice:
                 cli_voice, language = self._resolve_voice_selection(executable, selected_voice, language)
             selected_speed = self._validated_speed(speed)
+            if language == "ru" and selected_speed < 0.8:
+                raise TTSBuddyError("Russian speech speed must be between 0.8 and 1.5.", code="INVALID_SPEED")
 
             with self._reserve_output(final_path), tempfile.TemporaryDirectory(
                 prefix=".ttsbuddy-hermes-", dir=str(final_path.parent)
@@ -600,6 +610,8 @@ class TTSBuddyProvider(TTSProvider):
         if not isinstance(value, str) or not value.strip():
             return ""
         normalized = value.strip().lower()
+        if normalized in ("ru-ru", "ru_ru"):
+            return "ru"
         if not _LANGUAGE_CODE.fullmatch(normalized):
             raise TTSBuddyError(
                 "language must be a valid language code such as en or fr.",
@@ -890,6 +902,9 @@ def _public_voice_id(voice: Mapping[str, Any]) -> Optional[str]:
     if code not in _RETAINED_LANGUAGES:
         return None
 
+    if code == "ru" or voice_id in _RUSSIAN_IDS:
+        return voice_id if code == "ru" and voice_id in _RUSSIAN_IDS else None
+
     match = _PUBLIC_VOICE.fullmatch(voice_id)
     if match:
         locale = match.group(1)
@@ -961,6 +976,8 @@ def _friendly_error(code: str, server_code: str) -> str:
         return "TTS Buddy authentication is unavailable or was rejected; check this Hermes profile's api_key secret or cli_config_dir."
     if effective in ("USAGE_LIMIT_EXCEEDED", "INACTIVE_SUBSCRIPTION", "NO_API_ACCESS"):
         return "TTS Buddy account access or quota does not allow this request. Check the account manually; this plugin never purchases a plan."
+    if effective == "VOICE_RETIRED":
+        return _RUSSIAN_RESELECTION
     if effective == "RATE_LIMITED":
         return "TTS Buddy rate-limited the request. Wait before starting another request."
     if effective in ("POLL_TIMEOUT", "POLL_INTERRUPTED", "REQUEST_INTERRUPTED", "DOWNLOAD_INTERRUPTED"):

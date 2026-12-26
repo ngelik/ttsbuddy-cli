@@ -283,8 +283,7 @@ var hostedVoiceRows = func() []Voice {
 	return voices
 }()
 
-// These IDs are known to the client but advertised only by a ready live
-// catalog. Keep the offline inventory compatible with the legacy service.
+// Offline discovery is informational. Submission always checks the live pair.
 var russianVoices = map[string]Voice{
 	"ru_m": {ID: "ru_m", Name: "Алексей", Gender: "male", LanguageCode: "ru", LocaleCode: "ru", PreviewURL: "/audio/samples/ru-m.mp3"},
 	"ru_f": {ID: "ru_f", Name: "Ирина", Gender: "female", LanguageCode: "ru", LocaleCode: "ru", PreviewURL: "/audio/samples/ru-f.mp3"},
@@ -395,14 +394,17 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 				json.Unmarshal(row["sample_rate"], &sampleRate) != nil || sampleRate != 24000 {
 				return nil, fmt.Errorf("hosted Russian voice has invalid metadata")
 			}
-			// The two Russian speakers coexist with the existing style choices.
-			family = "style"
+			family = "russian"
 		} else if expected, named := hostedNamedVoiceByID[id]; named {
 			if voice.LanguageCode != expected.LanguageCode || voice.LocaleCode != expected.LocaleCode {
 				return nil, fmt.Errorf("named voice has an invalid language or locale pair")
 			}
 		} else {
 			style := canonicalHostedStyleVoiceID(id)
+			if voice.LanguageCode == "ru" && style != "" && voice.LocaleCode == "ru" {
+				// An older host or proxy can still serve the pre-cutover inventory.
+				continue
+			}
 			if style == "" || (!IsHostedStyleLanguageCode(voice.LanguageCode) && !isNamedHostedLanguage(voice.LanguageCode)) || voice.LocaleCode != voice.LanguageCode {
 				return nil, fmt.Errorf("style voice has an unsupported language pair")
 			}
@@ -425,6 +427,9 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 		}
 		language = normalizeFilterValue(language)
 		id := canonicalCatalogVoiceID(candidate.ID, english.wireToPublic)
+		if language == "ru" && canonicalHostedStyleVoiceID(id) != "" {
+			continue
+		}
 		if id == "" || !seen[id+":"+language] {
 			return nil, fmt.Errorf("hosted voice catalog has an invalid language default")
 		}

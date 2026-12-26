@@ -53,8 +53,7 @@ post_with_retry() {
     "$@" >"$output" 2>"$TB_OUT/_stderr"
 }
 
-# Only the complete legacy inventory and its two-speaker Russian extension
-# are valid. Return the verified size so a rollout during the run is detected.
+# The active catalog contains exactly two Russian speakers.
 deployed_catalog_count() {
     jq -er '
         def russian_speakers:
@@ -67,12 +66,12 @@ deployed_catalog_count() {
             and all(.[]; .language_code == "ru" and .locale_code == "ru"
                 and .min_speed == 0.8 and .max_speed == 1.5 and .is_premium == true);
         select(
-            (length == 321 or (length == 323 and russian_speakers))
+            (length == 313 and russian_speakers)
             and all(.[]; .engine == "hosted")
             and (unique_by([.id, .language_code]) | length) == length
             and ([.[] | select(.id | startswith("voice:"))] | length == 151)
-            and ([.[] | select(.id | startswith("st_"))] | length == 170)
-            and ([.[] | select(.language_code == "ru" and (.id | startswith("st_")))] | length == 10)
+            and ([.[] | select(.id | startswith("st_"))] | length == 160)
+            and ([.[] | select(.language_code == "ru" and (.id | startswith("st_")))] | length == 0)
             and ([.[] | select(.language_code == "en")] | length == 28)
             and any(.[]; .id == "voice:en-us-heart" and .language_code == "en")
             and ([.[] | select(.language_code == "it")] | length == 6 and all(.[]; (.id | startswith("voice:"))))
@@ -444,14 +443,14 @@ voices_exit=$?
 set -e
 if [ "$voices_exit" -eq 0 ]; then
     count=$(tail -n +3 "$TB_OUT/_stdout" | wc -l | tr -d ' ')
-    if [ "$count" -eq 321 ] \
+    if [ "$count" -eq 313 ] \
         && grep -q "st_f1" "$TB_OUT/_stdout" \
         && grep -q "voice:en-us-heart" "$TB_OUT/_stdout" \
         && grep -q "Giulia" "$TB_OUT/_stdout" \
         && ! grep -Eq '(^|[[:space:]])(F1|M1)([[:space:]]|$)' "$TB_OUT/_stdout"; then
-        pass "C.1 voices (321 neutral catalog rows)"
+        pass "C.1 voices (313 neutral catalog rows)"
     else
-        fail "C.1 voices" "expected exactly 321 rows with named voices and no raw F1/M1 labels, got $count"
+        fail "C.1 voices" "expected exactly 313 rows with named voices and no raw F1/M1 labels, got $count"
     fi
 else
     fail "C.1 voices" "exit $voices_exit"
@@ -461,10 +460,10 @@ set +e
 tb voices --offline --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
 set -e
 if jq -e '
-    length == 321
+    length == 313
     and any(.[]; .id == "voice:en-us-heart" and .name == "Heart" and .language_code == "en" and .engine == "hosted")
     and any(.[]; .id == "voice:it-it-giulia" and .name == "Giulia" and .language_code == "it")
-    and ([.[] | select(.engine == "hosted")] | length == 321)
+    and ([.[] | select(.engine == "hosted")] | length == 313)
     and ([.[] | select(.language_code == "it")] | length == 6 and all(.[]; (.id | startswith("voice:"))))
     and all(.[]; .name != "F1" and .name != "M1" and (has("quality") | not))
 ' "$TB_OUT/_stdout" >/dev/null 2>&1; then
@@ -586,7 +585,7 @@ echo ""
 
 echo "📋 W. Webpage Tests"
 
-RUSSIAN_VOICES=(st_m1 st_m2 st_m3 st_m4 st_m5 st_f1 st_f2 st_f3 st_f4 st_f5)
+RUSSIAN_VOICES=(ru_m ru_f)
 RANDOM_RUSSIAN_VOICE="${RUSSIAN_VOICES[$((RANDOM % ${#RUSSIAN_VOICES[@]}))]}"
 echo "    🎲 Russian target voice: $RANDOM_RUSSIAN_VOICE"
 

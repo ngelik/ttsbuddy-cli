@@ -90,14 +90,15 @@ ttsbuddy download "$JOB_ID" --output recovered.mp3 --json
 Use `ttsbuddy voices` from the same installed CLI that will submit the request.
 Pass the voice ID and language from one row. If no voice is returned, check
 the live catalog with `--all`. The `--offline` inventory cannot confirm availability.
-For REST requests, choose a row from the [REST catalog](https://www.ttsbuddy.com/api/v1/voices)
+For REST requests, choose a row from the [REST catalog](https://www.ttsbuddy.com/api/v2/voices)
 and use its `code` and `language_code`. CLI IDs can differ from REST codes.
 
-For Russian, run `ttsbuddy voices --language ru --recommended --json`. When the
-live catalog includes Алексей (`ru_m`) and Ирина (`ru_f`), both support speeds
-from 0.8 to 1.5. With no saved or explicit voice, `ttsbuddy speak "Привет" --language ru`
-lets the service select its current default. The spellings `ru-RU` and `ru_RU`
-also send `ru`. Existing Russian `st_*` selections keep their original IDs.
+For Russian, `ttsbuddy voices --language ru` lists Алексей (`ru_m`, default) and
+Ирина (`ru_f`). Both support speeds from 0.8 to 1.5. With no saved voice,
+`ttsbuddy speak "Привет" --language ru` uses Алексей. The spellings `ru-RU` and
+`ru_RU` also send `ru`. If you saved a Russian `st_*` voice, choose a new one
+with `ttsbuddy config set voice ru_m` or `ttsbuddy config set voice ru_f`.
+This keeps your existing speed. Past recordings remain playable.
 
 For `speak` and `web`, `--json` prints job details without downloading audio.
 Add `--output file.mp3` to save the file too. The CLI displays public voice IDs

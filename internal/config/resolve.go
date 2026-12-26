@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -150,7 +149,9 @@ func or(val, fallback string) string { return cmp.Or(val, fallback) }
 func orFloat(val, fallback float64) float64 { return cmp.Or(val, fallback) }
 
 func DefaultVoiceForLanguage(language string) string {
-	switch strings.ToLower(strings.TrimSpace(language)) {
+	switch NormalizeLanguageCode(language) {
+	case "ru":
+		return "ru_m"
 	case "", "en", "en-us":
 		return DefaultVoice
 	case "en-gb":

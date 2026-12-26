@@ -64,7 +64,7 @@ var hostedLanguageNames, hostedStyleNativeNames = func() (map[string]string, map
 		{"pl", "Polish", "Zofia Zuzanna Hanna Maja Julia", "Antoni Jan Aleksander Franciszek Jakub"},
 		{"pt", "Portuguese", "Sofia Alice Laura Valentina Helena", "Miguel Davi Gabriel Rafael Lucas"},
 		{"ro", "Romanian", "Maria Ioana Sofia Elena Ana", "Andrei Alexandru Matei Luca David"},
-		{"ru", "Russian", "София Мария Анна Алиса Полина", "Александр Михаил Артём Дмитрий Иван"},
+		{"ru", "Russian", "", ""},
 		{"sk", "Slovak", "Sofia Ema Nina Viktória Natália", "Jakub Adam Samuel Tomáš Matej"},
 		{"sl", "Slovenian", "Ema Zala Mia Lana Nika", "Luka Nik Jakob Filip Žan"},
 		{"sv", "Swedish", "Alice Maja Elsa Astrid Alma", "William Liam Noah Elias Oscar"},
@@ -82,7 +82,7 @@ var hostedLanguageNames, hostedStyleNativeNames = func() (map[string]string, map
 }()
 
 var hostedStyleLanguageCodes = []string{
-	"bg", "cs", "da", "el", "et", "hr", "hu", "id", "lt", "lv", "ro", "ru", "sk", "sl", "tr", "uk", "vi",
+	"bg", "cs", "da", "el", "et", "hr", "hu", "id", "lt", "lv", "ro", "sk", "sl", "tr", "uk", "vi",
 }
 
 type englishVoiceSpec struct {
@@ -168,8 +168,18 @@ func englishVoiceID(id string) (string, bool) {
 }
 
 // CuratedVoices returns the offline-friendly curated voice list.
-// Voice codes verified against the live API at /api/v1/voices.
+// Use /api/v2/voices to confirm current availability.
 func CuratedVoices() []Voice {
+	voices := curatedNonRussianVoices()
+	for _, id := range []string{"ru_m", "ru_f"} {
+		row := russianVoices[id]
+		row.Engine, row.Language, row.IsPremium = "hosted", "Russian", true
+		voices = append(voices, withVoiceCapabilities(row))
+	}
+	return voices
+}
+
+func curatedNonRussianVoices() []Voice {
 	voices := make([]Voice, 0, len(englishVoicesByID)+len(hostedVoiceRows))
 	for _, v := range englishVoicesByID {
 		voices = append(voices, withVoiceCapabilities(v))

@@ -71,6 +71,9 @@ var configSetCmd = newCommand("set <key> <value>", "Set a config value", exactAr
 		label, shown = "API key", config.RedactKey(value)
 
 	case "voice":
+		if config.IsRetiredRussianVoice(value, resolvedCfg.Language) {
+			return retiredRussianVoiceError()
+		}
 		// Public IDs are safe to save offline. Legacy IDs must match the
 		// current catalog before their prefix is discarded.
 		publicID := api.CanonicalVoiceID(value)
