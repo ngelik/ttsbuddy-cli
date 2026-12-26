@@ -531,8 +531,13 @@ const maxParsedRetryAfterSeconds = int64(math.MaxInt64 / time.Second)
 func parseRetryAfter(value string, now time.Time) (int, bool) {
 	limit := min(maxParsedRetryAfterSeconds, math.MaxInt)
 	value = strings.TrimSpace(value)
-	if n, err := strconv.ParseUint(value, 10, 63); err == nil && n <= uint64(limit) {
-		return int(n), true
+	// Delay-seconds is unsigned decimal. Parse directly at the platform's int width.
+	if value != "" && value[0] >= '0' && value[0] <= '9' {
+		n, err := strconv.Atoi(value)
+		if err != nil || int64(n) > limit {
+			return 0, false
+		}
+		return n, true
 	}
 	when, err := http.ParseTime(value)
 	seconds := math.Ceil(max(0, when.Sub(now).Seconds()))
