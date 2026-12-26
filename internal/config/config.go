@@ -6,9 +6,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -47,31 +49,13 @@ type StoredCLISession struct {
 
 var configMutationMu sync.Mutex
 
-var configDirOverride struct {
-	sync.RWMutex
-	path string
-}
+var configDirOverride atomic.Pointer[string]
 
-// validKeys maps user-facing key names to Config field setters.
-var validKeys = map[string]bool{
-	"key":                  true,
-	"api_key":              true,
-	"voice":                true,
-	"language":             true,
-	"default_language":     true,
-	"speed":                true,
-	"timeout":              true,
-	"output_dir":           true,
-	"api_url":              true,
-	"cli_auth_url":         true,
-	"tts_api_base_url":     true,
-	"allow_custom_api_url": true,
-}
-
-// IsValidKey returns true if the key name is recognized.
 func IsValidKey(key string) bool {
-	return validKeys[key]
+	return key == "speed" || key == "allow_custom_api_url" || (&Config{}).stringField(key) != nil
 }
+
+var languagePattern = regexp.MustCompile(`^[a-z][a-z-]{0,6}[a-z]$`)
 
 // NormalizeLanguageCode preserves regional distinctions except for Russian,
 // whose public voices and request language use one base code.
@@ -84,19 +68,7 @@ func NormalizeLanguageCode(value string) string {
 }
 
 func IsValidLanguageCode(value string) bool {
-	value = NormalizeLanguageCode(value)
-	if len(value) < 2 || len(value) > 8 {
-		return false
-	}
-	for i, r := range value {
-		if r == '-' && i > 0 && i < len(value)-1 {
-			continue
-		}
-		if r < 'A' || (r > 'Z' && r < 'a') || r > 'z' {
-			return false
-		}
-	}
-	return true
+	return languagePattern.MatchString(NormalizeLanguageCode(value))
 }
 
 // ValidationError represents a user input validation failure (exit code 2).
@@ -107,24 +79,20 @@ type ValidationError struct {
 
 func (e *ValidationError) Error() string { return e.Msg }
 
-// SetConfigDirOverride sets an absolute per-process config/session directory.
-// An empty path clears the flag override and allows TTSBUDDY_CONFIG_DIR (if
-// present) or the platform home-directory default to be used.
+// SetConfigDirOverride sets an absolute path or restores environment/home lookup when empty.
 func SetConfigDirOverride(path string) error {
 	normalized, err := normalizeConfigDir(path)
-	if err != nil {
-		return err
+	if err == nil {
+		configDirOverride.Store(&normalized)
 	}
-	configDirOverride.Lock()
-	configDirOverride.path = normalized
-	configDirOverride.Unlock()
-	return nil
+	return err
 }
 
 func configuredConfigDir() string {
-	configDirOverride.RLock()
-	defer configDirOverride.RUnlock()
-	return configDirOverride.path
+	if dir := configDirOverride.Load(); dir != nil {
+		return *dir
+	}
+	return ""
 }
 
 func normalizeConfigDir(raw string) (string, error) {
@@ -139,11 +107,11 @@ func normalizeConfigDir(raw string) (string, error) {
 	if clean == string(filepath.Separator) {
 		return "", fmt.Errorf("config directory must not be the filesystem root")
 	}
-	if info, err := os.Stat(clean); err == nil {
-		if !info.IsDir() {
-			return "", fmt.Errorf("config directory is not a directory: %s", clean)
-		}
-	} else if !os.IsNotExist(err) {
+	info, err := os.Stat(clean)
+	if err == nil && !info.IsDir() {
+		return "", fmt.Errorf("config directory is not a directory: %s", clean)
+	}
+	if err != nil && !os.IsNotExist(err) {
 		return "", fmt.Errorf("cannot inspect config directory %s: %w", clean, err)
 	}
 	return clean, nil
@@ -167,182 +135,190 @@ func configDir() (string, error) {
 	return filepath.Join(home, ".ttsbuddy"), nil
 }
 
-// ConfigDir returns the path to ~/.ttsbuddy, creating it with 0700 if needed.
-// Use this only for write operations.
+// Only writes should create the directory.
 func ConfigDir() (string, error) {
 	dir, err := configDir()
+	if err == nil {
+		err = ensureConfigDir(dir)
+	}
 	if err != nil {
 		return "", err
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", fmt.Errorf("cannot create config directory: %w", err)
 	}
 	return dir, nil
 }
 
-// ConfigPath returns the path to ~/.ttsbuddy/config.json without creating the directory.
-func ConfigPath() (string, error) {
-	dir, err := configDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "config.json"), nil
-}
-
-// Load reads the config file. Returns a zero-value Config if the file doesn't exist.
-// Returns an error for real filesystem failures (permission denied, HOME unset, etc.).
-func Load() (*Config, error) {
-	path, err := ConfigPath()
-	if err != nil {
-		return nil, err
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return &Config{}, nil
-		}
-		return nil, fmt.Errorf("cannot read config file: %w", err)
-	}
-
-	var cfg Config
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("cannot parse config file: %w", err)
-	}
-	return &cfg, nil
-}
-
-// Save writes the config to disk with 0600 permissions.
-// Creates ~/.ttsbuddy/ with 0700 if it doesn't exist.
-func Save(cfg *Config) error {
-	// Ensure directory exists for writes
-	if _, err := ConfigDir(); err != nil {
-		return err
-	}
-	path, err := ConfigPath()
-	if err != nil {
-		return err
-	}
-
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("cannot marshal config: %w", err)
-	}
-	data = append(data, '\n')
-
-	return atomicWriteFile(path, data, 0600)
-}
-
-// atomicWriteFile writes data to a unique temp file then renames, preventing
-// truncated files from interrupts/crashes and clobbering from concurrent writers.
-func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp.*")
-	if err != nil {
-		return fmt.Errorf("cannot create temp file: %w", err)
-	}
-	tmp := f.Name()
-
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("cannot write file: %w", err)
-	}
-	if err := f.Chmod(perm); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("cannot set file permissions: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("cannot close temp file: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("cannot finalize file: %w", err)
+func ensureConfigDir(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("cannot create config directory: %w", err)
 	}
 	return nil
 }
 
-// Get returns a single config value by key name.
-func Get(cfg *Config, key string) (string, error) {
+func statePath(name string) (string, error) {
+	dir, err := configDir()
+	if err != nil {
+		if name == pendingAuthFile || name == "last_job.json" {
+			err = fmt.Errorf("config directory: %w", err)
+		}
+		return "", err
+	}
+	return filepath.Join(dir, name), nil
+}
+
+func ConfigPath() (string, error) { return statePath("config.json") }
+
+// Missing files leave the caller's zero value intact. All other failures are reported.
+func readJSON(filename string, target any, readError, parseError string) error {
+	path, err := statePath(filename)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", readError, err)
+	}
+	if err = json.Unmarshal(data, target); err != nil {
+		return fmt.Errorf("%s: %w", parseError, err)
+	}
+	return nil
+}
+
+func Load() (*Config, error) {
+	var cfg Config
+	if err := readJSON("config.json", &cfg, "cannot read config file", "cannot parse config file"); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func Save(cfg *Config) error {
+	dir, err := ConfigDir()
+	if err != nil {
+		return err
+	}
+	return writeIndented(filepath.Join(dir, "config.json"), "config", cfg)
+}
+
+func writeIndented(path, name string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Errorf("cannot marshal %s: %w", name, err)
+	}
+	return atomicWriteFile(path, append(data, '\n'), 0600)
+}
+
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp.*")
+	if err != nil {
+		return fmt.Errorf("cannot create temp file: %w", err)
+	}
+	// Close even on failure, keeping the first error. Only rename a complete, private file.
+	if _, err = f.Write(data); err != nil {
+		err = fmt.Errorf("cannot write file: %w", err)
+	} else if err = f.Chmod(perm); err != nil {
+		err = fmt.Errorf("cannot set file permissions: %w", err)
+	}
+	if closed := f.Close(); err == nil {
+		if closed != nil {
+			err = fmt.Errorf("cannot close temp file: %w", closed)
+		} else if err = os.Rename(f.Name(), path); err != nil {
+			err = fmt.Errorf("cannot finalize file: %w", err)
+		}
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
+}
+
+func (c *Config) stringField(key string) *string {
 	switch key {
 	case "key", "api_key":
-		return RedactKey(cfg.APIKey), nil
+		return &c.APIKey
 	case "voice":
-		return cfg.DefaultVoice, nil
+		return &c.DefaultVoice
 	case "language", "default_language":
-		return cfg.DefaultLanguage, nil
+		return &c.DefaultLanguage
+	case "timeout":
+		return &c.PollTimeout
+	case "output_dir":
+		return &c.OutputDir
+	case "api_url":
+		return &c.APIURL
+	case "cli_auth_url":
+		return &c.CLIAuthURL
+	case "tts_api_base_url":
+		return &c.TTSAPIBaseURL
+	}
+	return nil
+}
+
+func Get(cfg *Config, key string) (string, error) {
+	switch key {
 	case "speed":
 		if cfg.DefaultSpeed == 0 {
 			return "", nil
 		}
 		return FormatSpeed(cfg.DefaultSpeed), nil
-	case "timeout":
-		return cfg.PollTimeout, nil
-	case "output_dir":
-		return cfg.OutputDir, nil
-	case "api_url":
-		return cfg.APIURL, nil
-	case "cli_auth_url":
-		return cfg.CLIAuthURL, nil
-	case "tts_api_base_url":
-		return cfg.TTSAPIBaseURL, nil
 	case "allow_custom_api_url":
 		return strconv.FormatBool(cfg.AllowCustomAPIURL), nil
-	default:
+	}
+	field := cfg.stringField(key)
+	if field == nil {
 		return "", fmt.Errorf("unknown config key: %s", key)
 	}
+	if field == &cfg.APIKey {
+		return RedactKey(*field), nil
+	}
+	return *field, nil
 }
+
+const InvalidCredentialMessage = "credential must start with 'ttsb_' or 'ttsa_' and match the expected credential format"
 
 // Set updates a single config value by key name and saves.
 func Set(key, value string) error {
 	return mutateAndSaveConfig(func(cfg *Config) (bool, error) {
+		invalid := func(message string) (bool, error) { return false, &ValidationError{message} }
 		switch key {
-		case "key", "api_key":
-			if !IsExternalCredential(value) {
-				return false, &ValidationError{Msg: "credential must start with 'ttsb_' or 'ttsa_' and match the expected credential format"}
-			}
-			cfg.APIKey = value
-		case "voice":
-			cfg.DefaultVoice = value
-		case "language", "default_language":
-			if !IsValidLanguageCode(value) {
-				return false, &ValidationError{Msg: fmt.Sprintf("invalid language code: %s", value)}
-			}
-			cfg.DefaultLanguage = NormalizeLanguageCode(value)
 		case "speed":
-			speed, parseErr := strconv.ParseFloat(value, 64)
-			if parseErr != nil {
-				return false, &ValidationError{Msg: fmt.Sprintf("invalid speed value: %s", value)}
+			speed, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				return invalid("invalid speed value: " + value)
 			}
 			if speed < 0.5 || speed > 1.5 {
-				return false, &ValidationError{Msg: "speed must be between 0.5 and 1.5"}
+				return invalid("speed must be between 0.5 and 1.5")
 			}
 			cfg.DefaultSpeed = speed
-		case "timeout":
-			if _, parseErr := time.ParseDuration(value); parseErr != nil {
-				return false, &ValidationError{Msg: fmt.Sprintf("invalid timeout value: %s (use Go duration syntax like 30s, 2m, 10m)", value)}
-			}
-			cfg.PollTimeout = value
-		case "output_dir":
-			cfg.OutputDir = value
-		case "api_url":
-			cfg.APIURL = value
-		case "cli_auth_url":
-			cfg.CLIAuthURL = value
-		case "tts_api_base_url":
-			cfg.TTSAPIBaseURL = value
 		case "allow_custom_api_url":
-			allow, parseErr := strconv.ParseBool(value)
-			if parseErr != nil {
-				return false, &ValidationError{Msg: fmt.Sprintf("invalid allow_custom_api_url value: %s (use true or false)", value)}
+			allow, err := strconv.ParseBool(value)
+			if err != nil {
+				return invalid("invalid allow_custom_api_url value: " + value + " (use true or false)")
 			}
 			cfg.AllowCustomAPIURL = allow
 		default:
-			return false, &ValidationError{Msg: fmt.Sprintf("unknown config key: %s", key)}
+			field := cfg.stringField(key)
+			switch field {
+			case nil:
+				return invalid("unknown config key: " + key)
+			case &cfg.APIKey:
+				if !IsExternalCredential(value) {
+					return invalid(InvalidCredentialMessage)
+				}
+			case &cfg.DefaultLanguage:
+				if !IsValidLanguageCode(value) {
+					return invalid("invalid language code: " + value)
+				}
+				value = NormalizeLanguageCode(value)
+			case &cfg.PollTimeout:
+				if _, err := time.ParseDuration(value); err != nil {
+					return invalid("invalid timeout value: " + value + " (use Go duration syntax like 30s, 2m, 10m)")
+				}
+			}
+			*field = value
 		}
-
 		return true, nil
 	})
 }
@@ -378,33 +354,26 @@ func CheckInsecureURL(rawURL string) error {
 // trusted destination for bearer credentials.
 func CheckCredentialedAPIURL(rawURL string, allowCustom bool) error {
 	u, err := url.Parse(rawURL)
-	if err != nil || rawURL == "" || u.Scheme == "" {
+	if err != nil || u.Scheme == "" {
 		return nil
 	}
 
 	scheme := strings.ToLower(u.Scheme)
 	host := strings.ToLower(u.Hostname())
 
-	switch scheme {
-	case "http":
-		if host == "" {
-			return fmt.Errorf("refusing to send API key to invalid API URL host")
-		}
-		if isLocalAPIHost(host) {
-			return nil
-		}
-		return fmt.Errorf("refusing to send API key over insecure HTTP to %s; use HTTPS or localhost", host)
-	case "https":
-		if host == "" {
-			return fmt.Errorf("refusing to send API key to invalid API URL host")
-		}
-		if isLocalAPIHost(host) || isOfficialAPIHost(host) || allowCustom {
-			return nil
-		}
-		return fmt.Errorf("refusing to send API key to custom API URL host %q; set allow_custom_api_url=true or TTSBUDDY_ALLOW_CUSTOM_API_URL=true to opt in", host)
-	default:
+	switch {
+	case scheme != "http" && scheme != "https":
 		return fmt.Errorf("refusing to send API key to unsupported API URL scheme %q", u.Scheme)
+	case host == "":
+		return fmt.Errorf("refusing to send API key to invalid API URL host")
+	case isLocalAPIHost(host):
+		return nil
+	case scheme == "http":
+		return fmt.Errorf("refusing to send API key over insecure HTTP to %s; use HTTPS or localhost", host)
+	case allowCustom || isOfficialAPIHost(host):
+		return nil
 	}
+	return fmt.Errorf("refusing to send API key to custom API URL host %q; set allow_custom_api_url=true or TTSBUDDY_ALLOW_CUSTOM_API_URL=true to opt in", host)
 }
 
 func isOfficialAPIHost(host string) bool {
@@ -421,36 +390,23 @@ func FormatSpeed(speed float64) string {
 	return strconv.FormatFloat(speed, 'f', -1, 64)
 }
 
-// RedactKey returns a redacted version of an API key, showing only the public_id.
-// ttsb_a1b2c3d4_e5f6... → ttsb_a1b2c3d4_...
 func RedactKey(key string) string {
 	if key == "" {
 		return ""
 	}
-	if !strings.HasPrefix(key, "ttsb_") && !strings.HasPrefix(key, "ttsc_") && !strings.HasPrefix(key, "ttsa_") {
-		return "***"
+	kind, rest, _ := strings.Cut(key, "_")
+	id, _, ok := strings.Cut(rest, "_")
+	if ok && (kind == "ttsb" || kind == "ttsc" || kind == "ttsa") {
+		return kind + "_" + id + "_..."
 	}
-	// ttsb_<public_id>_<secret>
-	parts := strings.SplitN(key, "_", 3)
-	if len(parts) < 3 {
-		return "***"
-	}
-	return fmt.Sprintf("%s_%s_...", parts[0], parts[1])
+	return "***"
 }
 
+var credentialBody = regexp.MustCompile(`^[0-9a-f]{8}_[0-9a-f]{48}$`)
+
 func validCredential(value, prefix string) bool {
-	parts := strings.Split(value, "_")
-	if len(parts) != 3 || parts[0] != prefix || len(parts[1]) != 8 || len(parts[2]) != 48 {
-		return false
-	}
-	for _, part := range parts[1:] {
-		for _, r := range part {
-			if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-				return false
-			}
-		}
-	}
-	return true
+	kind, body, ok := strings.Cut(value, "_")
+	return ok && kind == prefix && credentialBody.MatchString(body)
 }
 
 func IsSubscriptionCredential(credential string) bool {
@@ -461,51 +417,39 @@ func IsManualSubscriptionCredential(credential string) bool {
 	return IsSubscriptionCredential(credential)
 }
 
-// IsAgentCredential reports whether credential is an expiring Auth.md agent
-// access token. Agent credentials use the same public-id/secret shape as
-// permanent keys but have their own prefix and lifecycle.
 func IsAgentCredential(credential string) bool {
 	return validCredential(credential, "ttsa")
 }
 
-// IsExternalCredential reports whether credential is accepted through the
-// CLI's API-key flag, environment variable, or persisted API key setting.
-// Stored CLI sessions remain separately validated as ttsc_ credentials.
 func IsExternalCredential(credential string) bool {
 	return IsSubscriptionCredential(credential) || IsAgentCredential(credential)
 }
 
 func validCLICredential(value string) bool { return validCredential(value, "ttsc") }
 
-// ActiveCLISession validates the stored credential and absolute server expiry.
+const expiredWarning = "stored CLI session has expired; run either: ttsbuddy auth email or ttsbuddy auth browser"
+
 func ActiveCLISession(cfg *Config, now time.Time) (*StoredCLISession, string) {
 	if cfg == nil || cfg.CLISession == nil {
 		return nil, ""
 	}
-	if !validCLICredential(cfg.CLISession.Credential) {
+	session := *cfg.CLISession
+	if !validCLICredential(session.Credential) {
 		return nil, "stored CLI session is malformed; ignoring it"
 	}
-	expires, err := time.Parse(time.RFC3339, cfg.CLISession.ExpiresAt)
+	expires, err := time.Parse(time.RFC3339, session.ExpiresAt)
 	if err != nil {
 		return nil, "stored CLI session expiry is malformed; ignoring it"
 	}
 	if !expires.After(now) {
-		return nil, "stored CLI session has expired; run either: ttsbuddy auth email or ttsbuddy auth browser"
+		return nil, expiredWarning
 	}
-	copy := *cfg.CLISession
-	return &copy, ""
+	return &session, ""
 }
 
-// IsCLISessionExpired reports whether a well-formed stored CLI session has
-// crossed its absolute expiry. Malformed or absent sessions are not classified
-// as expired; callers should continue to surface the existing warning for
-// those cases.
 func IsCLISessionExpired(cfg *Config, now time.Time) bool {
-	if cfg == nil || cfg.CLISession == nil || !validCLICredential(cfg.CLISession.Credential) {
-		return false
-	}
-	expires, err := time.Parse(time.RFC3339, cfg.CLISession.ExpiresAt)
-	return err == nil && !expires.After(now)
+	_, warning := ActiveCLISession(cfg, now)
+	return warning == expiredWarning
 }
 
 func sessionCredential(cfg *Config) string {
@@ -517,25 +461,20 @@ func sessionCredential(cfg *Config) string {
 
 // StoreCLISession atomically replaces only the expected prior CLI session.
 func StoreCLISession(expectedPrior string, next StoredCLISession) error {
-	if session, warning := ActiveCLISession(&Config{CLISession: &next}, time.Now()); session == nil || warning != "" {
+	if _, warning := ActiveCLISession(&Config{CLISession: &next}, time.Now()); warning != "" {
 		return &ValidationError{Msg: "invalid CLI session"}
 	}
-	return mutateAndSaveConfig(func(cfg *Config) (bool, error) {
-		if sessionCredential(cfg) != expectedPrior {
-			return false, fmt.Errorf("CLI session changed concurrently")
-		}
-		cfg.CLISession = &next
-		return true, nil
-	})
+	return replaceSession(expectedPrior, &next)
 }
 
-// ClearCLISession removes only the exact stored CLI session that was used.
-func ClearCLISession(expectedCredential string) error {
+func ClearCLISession(expectedCredential string) error { return replaceSession(expectedCredential, nil) }
+
+func replaceSession(expected string, next *StoredCLISession) error {
 	return mutateAndSaveConfig(func(cfg *Config) (bool, error) {
-		if sessionCredential(cfg) != expectedCredential {
+		if sessionCredential(cfg) != expected {
 			return false, fmt.Errorf("CLI session changed concurrently")
 		}
-		cfg.CLISession = nil
+		cfg.CLISession = next
 		return true, nil
 	})
 }

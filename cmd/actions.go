@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,8 +11,7 @@ import (
 	"github.com/ngelik/ttsbuddy-cli/internal/config"
 )
 
-// Action types are intentionally a small, stable allowlist. They describe
-// what an agent can do next without copying provider prose into JSON.
+// Only emit known recovery actions.
 const (
 	actionAuthenticate    = "authenticate"
 	actionBrowser         = "browser_authentication"
@@ -31,11 +31,7 @@ func commandAction(actionType string, argv ...string) *api.CLIAction {
 
 func withExecutionContext(argv ...string) []string {
 	result := append([]string(nil), argv...)
-	configDir := flagConfigDir
-	if configDir == "" {
-		configDir = os.Getenv(config.ConfigDirEnv)
-	}
-	if configDir != "" {
+	if configDir := cmp.Or(flagConfigDir, os.Getenv(config.ConfigDirEnv)); configDir != "" {
 		result = append(result, "--config-dir", configDir)
 	}
 	return result
@@ -46,45 +42,38 @@ func requiredAction(actionType string, inputs ...string) *api.CLIAction {
 }
 
 func statusAction(jobID string) *api.CLIAction {
-	if err := validateJobID(jobID); err != nil {
-		return requiredAction(actionStatus, "job_id")
-	}
-	argv := []string{"ttsbuddy", "status", jobID}
-	if flagJSON {
-		argv = append(argv, "--json")
-	}
-	return commandAction(actionStatus, argv...)
+	return jobAction(actionStatus, jobID, "")
 }
 
 func downloadAction(jobID, outputPath string) *api.CLIAction {
-	if err := validateJobID(jobID); err != nil {
-		return requiredAction(actionDownload, "job_id")
+	return jobAction(actionDownload, jobID, outputPath)
+}
+
+func jobAction(kind, id, output string) *api.CLIAction {
+	if validateJobID(id) != nil {
+		return requiredAction(kind, "job_id")
 	}
-	argv := []string{"ttsbuddy", "download", jobID}
-	if outputPath != "" {
-		// Preserve '-' as the stdout sentinel. Other explicit paths are
-		// absolute so an agent can execute the action from another cwd.
-		if outputPath != "-" {
-			if absolute, err := filepath.Abs(outputPath); err == nil {
-				outputPath = absolute
-			}
+	if output != "" && output != "-" {
+		if abs, err := filepath.Abs(output); err == nil {
+			output = abs
 		}
-		argv = append(argv, "--output", outputPath)
 	}
-	// Binary stdout and JSON cannot share stdout. Keep recovery argv
-	// executable even if a caller somehow combines both modes.
-	if flagJSON && outputPath != "-" {
+	// Binary output owns stdout.
+	return recoveryCommand(kind, "--output", output, flagJSON && output != "-", "ttsbuddy", kind, id)
+}
+
+func recoveryCommand(kind, option, value string, json bool, argv ...string) *api.CLIAction {
+	if value != "" {
+		argv = append(argv, option, value)
+	}
+	if json {
 		argv = append(argv, "--json")
 	}
-	return commandAction(actionDownload, argv...)
+	return commandAction(kind, argv...)
 }
 
 func interruptedDownloadAction(jobID, outputPath string) *api.CLIAction {
-	action := downloadAction(jobID, outputPath)
-	if action != nil {
-		return action
-	}
-	return requiredAction(actionDownload, "job_id")
+	return downloadAction(jobID, outputPath)
 }
 
 func submissionRetryAction() *api.CLIAction {
@@ -120,14 +109,7 @@ func inputCorrectionAction() *api.CLIAction {
 }
 
 func billingStatusAction(operationID string) *api.CLIAction {
-	argv := []string{"ttsbuddy", "billing", "status"}
-	if operationID != "" {
-		argv = append(argv, "--operation", operationID)
-	}
-	if flagJSON {
-		argv = append(argv, "--json")
-	}
-	return commandAction(actionBillingStatus, argv...)
+	return recoveryCommand(actionBillingStatus, "--operation", operationID, flagJSON, "ttsbuddy", "billing", "status")
 }
 
 func billingActionFromAPI(action *api.BillingAction, reasons ...string) *api.CLIAction {

@@ -1,12 +1,12 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
+
 	urlPkg "net/url"
 	"os"
 	"os/signal"
@@ -22,17 +22,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const freshSubmission = "Submit a new request with a fresh idempotency key."
+
 var (
-	speakFile           string
-	speakVoice          string
-	speakLanguage       string
-	speakSpeed          float64
-	speakOutput         string
-	speakOutputDir      string
-	speakTimeout        string
-	speakRaw            bool
-	speakNoDownload     bool
-	speakIdempotencyKey string
+	speakFile, speakVoice, speakLanguage, speakOutput, speakOutputDir, speakTimeout, speakIdempotencyKey string
+	speakSpeed                                                                                           float64
+	speakRaw, speakNoDownload                                                                            bool
 )
 
 var speakCmd = &cobra.Command{
@@ -49,34 +44,85 @@ Input can be provided as:
 	SilenceUsage: true,
 
 	PreRunE: func(cmd *cobra.Command, args []string) error {
-		// Validate conflicting flags
-		if flagJSON && speakOutput == "-" {
-			return &exitError{code: 2, msg: "--json and -o - are mutually exclusive (both write to stdout)"}
+		if err := checkSpeechOutput(cmd, args); err != nil {
+			return err
 		}
 		if speakNoDownload && speakOutput != "" {
-			return &exitError{code: 2, msg: "--no-download and --output are mutually exclusive"}
+			return speechUsage("--no-download and --output are mutually exclusive")
 		}
 		return nil
 	},
+	RunE: runSpeak,
+}
 
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return runSpeak(cmd, args)
-	},
+func checkSpeechOutput(_ *cobra.Command, _ []string) error {
+	if flagJSON && speakOutput == "-" {
+		return speechUsage("--json and -o - are mutually exclusive (both write to stdout)")
+	}
+	return nil
 }
 
 func init() {
-	speakCmd.Flags().StringVarP(&speakFile, "file", "f", "", "read text from file")
-	speakCmd.Flags().StringVarP(&speakVoice, "voice", "v", "", "voice ID (English default: voice:en-us-heart)")
-	speakCmd.Flags().StringVarP(&speakLanguage, "language", "l", "", "narration language code (e.g. en, fr, de, ja, ko)")
-	speakCmd.Flags().Float64VarP(&speakSpeed, "speed", "s", 0, "speed 0.5-1.5 (ru_m/ru_f: 0.8-1.5, default: 1.2)")
-	speakCmd.Flags().StringVarP(&speakOutput, "output", "o", "", "output file (- for stdout)")
-	speakCmd.Flags().StringVar(&speakOutputDir, "output-dir", "", "directory for auto-named files")
-	speakCmd.Flags().StringVar(&speakTimeout, "timeout", "", "poll timeout (e.g. 30s, 2m, 10m)")
-	speakCmd.Flags().BoolVar(&speakRaw, "raw", false, "skip markdown preprocessing")
-	speakCmd.Flags().BoolVar(&speakNoDownload, "no-download", false, "print audio URL instead of downloading")
-	speakCmd.Flags().StringVar(&speakIdempotencyKey, "idempotency-key", "", "override auto-generated idempotency key")
+	f := speakCmd.Flags()
+	f.StringVarP(&speakFile, "file", "f", "", "read text from file")
+	f.BoolVar(&speakRaw, "raw", false, "skip markdown preprocessing")
+	speechFlags(speakCmd, "voice ID (English default: voice:en-us-heart)",
+		"narration language code (e.g. en, fr, de, ja, ko)", "speed 0.5-1.5 (ru_m/ru_f: 0.8-1.5, default: 1.2)")
+}
 
-	rootCmd.AddCommand(speakCmd)
+func speechFlags(cmd *cobra.Command, voice, language, speed string) {
+	f := cmd.Flags()
+	f.StringVarP(&speakVoice, "voice", "v", "", voice)
+	f.StringVarP(&speakLanguage, "language", "l", "", language)
+	f.Float64VarP(&speakSpeed, "speed", "s", 0, speed)
+	outputFlags(cmd, &speakOutput, &speakOutputDir, &speakTimeout)
+	f.BoolVar(&speakNoDownload, "no-download", false, "print audio URL instead of downloading")
+	f.StringVar(&speakIdempotencyKey, "idempotency-key", "", "override auto-generated idempotency key")
+	rootCmd.AddCommand(cmd)
+}
+
+func outputFlags(cmd *cobra.Command, path, dir, timeout *string) {
+	f := cmd.Flags()
+	f.StringVarP(path, "output", "o", "", "output file (- for stdout)")
+	f.StringVar(dir, "output-dir", "", "directory for auto-named files")
+	f.StringVar(timeout, "timeout", "", "poll timeout (e.g. 30s, 2m, 10m)")
+}
+
+func applyOutputFlags(cmd *cobra.Command, cfg *config.ResolvedConfig, dir, timeout string) {
+	if cmd.Flags().Changed("output-dir") {
+		cfg.OutputDir = dir
+	}
+	if cmd.Flags().Changed("timeout") {
+		cfg.PollTimeout = timeout
+	}
+}
+
+func jobAuthError(cfg *config.ResolvedConfig) *exitError {
+	switch {
+	case cfg == nil:
+		return cliError(1, "config not loaded", "INVALID_CONFIGURATION", "Run ttsbuddy doctor.", false)
+	case cfg.APIKey != "":
+		return nil
+	case cfg.CLISessionExpired:
+		return cliError(1, "CLI session has expired. "+authMethodSuggestion, "SESSION_EXPIRED", authMethodSuggestion, false)
+	default:
+		return cliError(2, missingAPIKeyMessage, "AUTH_REQUIRED", authMethodSuggestion, false)
+	}
+}
+
+func speechSpinner(message string) *display.Spinner {
+	spin := display.New()
+	if !flagJSON && !flagQuiet && message != "" {
+		spin.Start(message)
+	}
+	return spin
+}
+
+func validateSpeechSpeed(speed float64) error {
+	if speed < 0.5 || speed > 1.5 {
+		return speechUsage("speed must be between 0.5 and 1.5 (got %.2f)", speed)
+	}
+	return nil
 }
 
 func submissionRetryConfig() api.RetryConfig {
@@ -90,153 +136,142 @@ func submissionRetryConfig() api.RetryConfig {
 
 func checkCandidateSubmission() error {
 	if api.CandidateAudioEnabled() && (speakIdempotencyKey == "" || speakOutput == "-" || (!flagJSON && !speakNoDownload && speakOutput == "")) {
-		return &exitError{code: 2, msg: "candidate requires a request key and explicit file output or metadata-only mode"}
+		return speechUsage("candidate requires a request key and explicit file output or metadata-only mode")
 	}
 	return nil
 }
 
-func runSpeak(cmd *cobra.Command, args []string) error {
+func jobContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
+func speechUsage(format string, args ...any) *exitError {
+	return &exitError{code: 2, msg: fmt.Sprintf(format, args...)}
+}
+
+func speechSettings(cmd *cobra.Command, web bool) (*config.ResolvedConfig, error) {
 	if err := checkCandidateSubmission(); err != nil {
+		return nil, err
+	}
+	cfg := resolvedCfg
+	auth := jobAuthError(cfg)
+	if cfg != nil && (!web || auth == nil) {
+		applyOutputFlags(cmd, cfg, speakOutputDir, speakTimeout)
+	}
+	if !web && cfg != nil {
+		changed := cmd.Flags().Changed
+		if changed("voice") {
+			cfg.Voice = speakVoice
+		}
+		if changed("language") {
+			cfg.Language = speakLanguage
+		}
+		if changed("speed") {
+			cfg.Speed = speakSpeed
+		}
+	}
+	if auth != nil {
+		return nil, auth
+	}
+	return cfg, nil
+}
+
+func runSpeak(cmd *cobra.Command, args []string) error {
+	resolved, err := speechSettings(cmd, false)
+	if err != nil {
 		return err
 	}
-	// 1. Use resolved config from root PersistentPreRunE, then apply speak-specific flags
-	resolved := resolvedCfg
-	if resolved == nil {
-		return structuredExitError(1, "config not loaded", "CLI_ERROR", "INVALID_CONFIGURATION", "Run ttsbuddy doctor.", false, 0)
-	}
-
-	// Apply speak-specific flag overrides
-	if cmd.Flags().Changed("voice") {
-		resolved.Voice = speakVoice
-	}
-	languageExplicit := cmd.Flags().Changed("language")
-	if languageExplicit {
-		resolved.Language = speakLanguage
-	}
-	if cmd.Flags().Changed("speed") {
-		resolved.Speed = speakSpeed
-	}
-	if cmd.Flags().Changed("output-dir") {
-		resolved.OutputDir = speakOutputDir
-	}
-	if cmd.Flags().Changed("timeout") {
-		resolved.PollTimeout = speakTimeout
-	}
-
-	if resolved.APIKey == "" {
-		if resolved.CLISessionExpired {
-			return structuredExitError(1, "CLI session has expired. "+authMethodSuggestion, "CLI_ERROR", "SESSION_EXPIRED", authMethodSuggestion, false, 0)
-		}
-		return structuredExitError(2, missingAPIKeyMessage, "CLI_ERROR", "AUTH_REQUIRED", authMethodSuggestion, false, 0)
-	}
-
-	// 2. Read input text (fromStdin true when input came from pipe or explicit "-")
 	text, inputFile, fromStdin, err := readInput(args, speakFile)
 	if err != nil {
 		return err
 	}
 
-	// 3. Markdown preprocessing (before validation so stripped size is checked, not raw)
 	if !speakRaw && inputFile != "" && isMarkdownFile(inputFile) {
 		text = markdown.Strip(text)
 		stderrMsg("Preprocessed markdown from %s\n", filepath.Base(inputFile))
 	}
 
-	if strings.TrimSpace(text) == "" {
-		return &exitError{code: 2, msg: "no text provided"}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return speechUsage("no text provided")
 	}
 
-	inputUnits := units.UTF16Units(strings.TrimSpace(text))
-	if inputUnits > 500_000 {
-		return &exitError{code: 2, msg: fmt.Sprintf("input exceeds 500,000 UTF-16 code units (%d units). Split into smaller chunks.", inputUnits)}
+	if count := units.UTF16Units(trimmed); count > 500_000 {
+		return speechUsage("input exceeds 500,000 UTF-16 code units (%d units). Split into smaller chunks.", count)
 	}
 
-	// 4. Resolve voice and speed
-	voice := resolved.Voice
-	if resolved.VoiceDefaulted && !cmd.Flags().Changed("voice") {
+	voice, speed := resolved.Voice, resolved.Speed
+	defaulted := resolved.VoiceDefaulted && !cmd.Flags().Changed("voice")
+	if defaulted {
 		voice = submissionDefaultVoice(resolved)
 	}
-	speed := resolved.Speed
 	language := config.NormalizeLanguageCode(resolved.Language)
-
-	// Speed validation
-	if speed < 0.5 || speed > 1.5 {
-		return &exitError{code: 2, msg: fmt.Sprintf("speed must be between 0.5 and 1.5 (got %.2f)", speed)}
+	if err := validateSpeechSpeed(speed); err != nil {
+		return err
 	}
-
 	if language != "" && !config.IsValidLanguageCode(language) {
-		return &exitError{code: 2, msg: fmt.Sprintf("invalid language code: %s", language)}
+		return speechUsage("invalid language code: %s", language)
 	}
 
-	if language == "" {
-		language = config.DefaultLanguage
-	}
-	identityLanguage := language
-	voice, language, err = resolveSubmissionVoice(cmd.Context(), resolved, voice, language, speed, resolved.VoiceDefaulted && !cmd.Flags().Changed("voice"))
+	language = cmp.Or(language, config.DefaultLanguage)
+	voice, target, err := resolveSubmissionVoice(cmd.Context(), resolved, voice, language, speed, defaulted)
 	if err != nil {
 		return err
 	}
 
-	// 5. Generate idempotency key
-	// Stdin gets a random UUID (content may differ between pipe invocations).
-	// File/arg gets a deterministic content hash (safe to retry same input).
-	idemKey := speakIdempotencyKey
-	if idemKey == "" {
-		if fromStdin {
-			idemKey = api.GenerateFromStdin()
-		} else {
-			idemKey = api.GenerateFromContent(text, voice, speed, identityLanguage)
-		}
-	}
-
-	// 6. Create API client
-	client := api.NewClientWithExecutionContext(resolved.APIURL, resolved.APIKey, Version, resolvedExecutionContext)
-
-	// 7. Set up context with SIGINT handling
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := jobContext()
 	defer stop()
+	req := api.SpeakRequest{Text: text, Voice: voice, Speed: speed, Language: target}
+	return submitSpeech(ctx, resolved, req, language, fromStdin)
+}
 
-	// 8. Submit with retry
-	req := api.SpeakRequest{
-		Text:     text,
-		Voice:    voice,
-		Speed:    speed,
-		Language: language,
+func submitSpeech(ctx context.Context, cfg *config.ResolvedConfig, req api.SpeakRequest, language string, randomKey bool) error {
+	web := req.Source == "webpage"
+	key := speakIdempotencyKey
+	// Omitted account preferences and pipes are not stable inputs for a replay.
+	switch {
+	case key == "" && randomKey:
+		key = api.GenerateFromStdin()
+	case key == "":
+		text := req.Text
+		if web {
+			text = req.Webpage + "\n" + text
+		}
+		key = api.GenerateFromContent(text, req.Voice, req.Speed, language)
 	}
 
-	spin := display.New()
-	if !flagJSON && !flagQuiet {
-		spin.Start("Submitting TTS request...")
+	client := api.NewClientWithExecutionContext(cfg.APIURL, cfg.APIKey, Version, resolvedExecutionContext)
+	label := "Submitting TTS request..."
+	if web {
+		label = "Submitting webpage TTS request..."
 	}
-
-	retryResult := api.WithRetryResult(ctx, submissionRetryConfig(), func(key string) (*api.TTSResponse, int, error) {
-		return client.Speak(ctx, req, key)
-	}, idemKey)
-	resp, status, err := retryResult.Response, retryResult.Status, retryResult.Err
-
-	if err != nil {
-		spin.Stop()
+	spin := speechSpinner(label)
+	result := api.WithRetryResult(ctx, submissionRetryConfig(), func(k string) (*api.TTSResponse, int, error) {
+		return client.Speak(ctx, req, k)
+	}, key)
+	spin.Stop()
+	resp := result.Response
+	if result.Err != nil {
 		interrupted := ctx.Err() != nil
 		if interrupted && !api.IsJobPersistenceFailure(resp) && !flagJSON {
-			fmt.Fprintln(os.Stderr, "\nInterrupted.")
+			printStatus("\nInterrupted.\n")
 		}
-		mapped := classifySubmissionFailure(retryResult, interrupted, resolved.APIKey, "interrupted while submitting the request")
-		if mapped.reason == "REQUEST_INTERRUPTED" {
-			mapped.action = submissionRetryAction()
+		failure := classifySubmissionFailure(result, interrupted, cfg.APIKey, "")
+		if !web && failure.reason == "REQUEST_INTERRUPTED" {
+			failure.action = submissionRetryAction()
 		}
-		return mapped
+		return failure
 	}
-	spin.Stop()
-
-	// Save last job for any accepted request (both sync and async)
 	if resp.JobID != "" {
 		if err := config.SaveLastJob(resp.JobID); err != nil {
 			stderrMsg("Warning: could not save job ID: %v\n", err)
 		}
 	}
-
-	refreshStaleLink := speakIdempotencyKey == "" && !fromStdin && !flagJSON && !speakNoDownload
-	return handleSpeakResponse(ctx, client, resp, status, resolved, refreshStaleLink)
+	if web && resp.Status == "expired" {
+		return classifyTerminalResponse(resp, "")
+	}
+	refresh := !web && speakIdempotencyKey == "" && !randomKey && !flagJSON && !speakNoDownload
+	return handleSpeakResponse(ctx, client, resp, result.Status, cfg, refresh)
 }
 
 // The public CLI demo returns an existing recording for its fixed examples.
@@ -259,129 +294,131 @@ func validSubmissionVoice(settings *config.ResolvedConfig, voice, language strin
 }
 
 func handleSpeakResponse(ctx context.Context, client *api.Client, resp *api.TTSResponse, status int, resolved *config.ResolvedConfig, refreshStaleLink bool) error {
-	switch {
-	case resp.Status == "completed":
-		return finishSpeak(ctx, client, resp, resolved, refreshStaleLink)
-
-	case resp.Status == "expired":
-		return structuredExitError(1, "audio file has expired and been deleted. Submit a new request.", "CLI_ERROR", "AUDIO_EXPIRED", "Submit a new request with a fresh idempotency key.", false, 0)
-
-	case resp.Status == "failed":
+	finish := func(done *api.TTSResponse) error {
+		return finishSpeak(ctx, client, done, resolved, refreshStaleLink)
+	}
+	switch resp.Status {
+	case "completed":
+		return finish(resp)
+	case "expired":
+		return cliError(1, "audio file has expired and been deleted. Submit a new request.", "AUDIO_EXPIRED", freshSubmission, false)
+	case "failed":
 		return classifyTerminalResponse(resp, "")
-
-	case status == 202 || resp.Status == "processing":
-		renderTranslationMeta(resp)
-		return pollUntilComplete(ctx, client, resp.JobID, resp.RetryAfterSeconds, resolved, func(done *api.TTSResponse) error {
-			return finishSpeak(ctx, client, done, resolved, refreshStaleLink)
-		}, statusAction)
-
-	default:
+	}
+	if status != 202 && resp.Status != "processing" {
 		return unknownJobStatus(resp.JobID)
 	}
+	renderTranslationMeta(resp)
+	return pollUntilComplete(ctx, client, resp.JobID, resp.RetryAfterSeconds, resolved, finish, statusAction)
 }
 
 func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, initialDelay *int, resolved *config.ResolvedConfig, onCompleted func(*api.TTSResponse) error, recoveryAction func(string) *api.CLIAction) error {
-	spin := display.New()
-	if !flagJSON && !flagQuiet {
-		shortID := jobID
-		if len(shortID) > 8 {
-			shortID = shortID[:8]
-		}
-		spin.Start(fmt.Sprintf("Queued job %s...", shortID))
-	}
+	spin := speechSpinner("Queued job " + jobID[:min(len(jobID), 8)] + "...")
 	defer spin.Stop()
-
-	// Parse timeout — fail fast on invalid values instead of silently defaulting
 	timeout, err := time.ParseDuration(resolved.PollTimeout)
 	if err != nil {
-		invalid := structuredExitError(2, fmt.Sprintf("invalid timeout value: %s (use Go duration syntax like 30s, 2m, 10m)", resolved.PollTimeout), "CLI_ERROR", "INVALID_TIMEOUT", "Use Go duration syntax such as 30s, 2m, or 10m.", false, 0)
-		invalid.action = recoveryAction(jobID)
-		return invalid
+		return invalidJobTimeout(resolved.PollTimeout).withJobAction(recoveryAction(jobID))
 	}
+	return pollJob(ctx, client, jobID, resolved, timeout, initialDelay, spin, onCompleted, recoveryAction)
+}
 
-	deadline := time.Now().Add(timeout)
+func invalidJobTimeout(value string) *exitError {
+	msg := fmt.Sprintf("invalid timeout value: %s (use Go duration syntax like 30s, 2m, 10m)", value)
+	return cliError(2, msg, "INVALID_TIMEOUT", "Use Go duration syntax such as 30s, 2m, or 10m.", false)
+}
 
-	delay, delayHint := nextPollDelay(0, initialDelay)
-
-	for {
-		// Check timeout
-		if time.Now().After(deadline) {
-			timedOut := structuredExitError(1, fmt.Sprintf("polling timed out after %s. Resume with: ttsbuddy status %s", resolved.PollTimeout, jobID), "CLI_ERROR", "POLL_TIMEOUT", fmt.Sprintf("Resume with: ttsbuddy status %s", jobID), true, 0)
-			timedOut.action = recoveryAction(jobID)
-			return timedOut
-		}
-		if timeoutErr := pollDelayDeadlineError(jobID, deadline, delay, delayHint); timeoutErr != nil {
-			timeoutErr.action = recoveryAction(jobID)
-			return timeoutErr
-		}
-
-		// Wait
-		select {
-		case <-ctx.Done():
-			// SIGINT: print resume info
-			if !flagJSON {
-				fmt.Fprintf(os.Stderr, "\nInterrupted. Resume with: ttsbuddy status %s\n", jobID)
+// A watch reads metadata immediately. A submission or download waits for the service's first delay.
+func pollJob(ctx context.Context, client *api.Client, id string, cfg *config.ResolvedConfig, timeout time.Duration,
+	hint *int, spin *display.Spinner, complete func(*api.TTSResponse) error, action func(string) *api.CLIAction) error {
+	watch := spin == nil
+	get := client.GetStatus
+	resume := "Resume with: ttsbuddy status " + id
+	message := "polling timed out after " + cfg.PollTimeout
+	var delay time.Duration
+	if watch {
+		get = client.GetStatusMetadata
+		resume += " --watch"
+	} else {
+		message += ". " + resume
+		delay, hint = nextPollDelay(0, hint)
+	}
+	start := time.Now()
+	deadline := start.Add(timeout)
+	for (watch && delay != 0) || !time.Now().After(deadline) {
+		if delay != 0 {
+			if e := pollDelayDeadlineError(id, deadline, delay, hint); e != nil {
+				return e.withJobAction(action(id))
 			}
-			interrupted := structuredExitError(130, fmt.Sprintf("interrupted while polling job %s", jobID), "CLI_ERROR", "POLL_INTERRUPTED", fmt.Sprintf("Resume with: ttsbuddy status %s", jobID), true, 0)
-			interrupted.action = recoveryAction(jobID)
-			return interrupted
-		case <-time.After(delay):
-		}
-
-		// A suspended process may have resumed after the requested timeout.
-		if !time.Now().Before(deadline) {
-			continue
-		}
-		resp, pollStatus, err := client.GetStatus(ctx, jobID)
-		if err != nil {
-			if mapped := jobProtocolError(err, jobID, recoveryAction); mapped != nil {
-				return mapped
-			}
-			if isPermanentError(err, pollStatus) {
-				// A permanent response is authoritative. Preserve classifier
-				// actions (for example authenticate/account/input correction)
-				// rather than replacing them with a known-job recovery command.
-				mapped := classifyAPIErrorWithCredential(err, pollStatus, "", resolved.APIKey)
-				if pollStatus == http.StatusUnauthorized || pollStatus == http.StatusForbidden {
-					// Keep the accepted ID even when renewing access must come first.
-					// Never take it from a rejected response or the shared last-job file.
-					if mapped.details == nil {
-						mapped.details = make(map[string]any)
-					}
-					mapped.details["job_id"] = jobID
+			select {
+			case <-ctx.Done():
+				if !flagJSON {
+					printStatus("\nInterrupted. %s\n", resume)
 				}
-				return mapped
+				return cliError(130, "interrupted while polling job "+id, "POLL_INTERRUPTED", resume, true).withJobAction(action(id))
+			case <-time.After(delay):
 			}
-			stderrMsg("Status check failed (HTTP %d), retrying...\n", pollStatus)
-			delay, delayHint = nextStatusDelay(delay, resp)
-			continue
+			if !time.Now().Before(deadline) {
+				break
+			}
 		}
-
-		switch resp.Status {
-		case "completed":
-			return onCompleted(resp)
-		case "expired":
-			expired := structuredExitError(1, fmt.Sprintf("job %s: audio file has expired. Submit a new request.", jobID), "CLI_ERROR", "AUDIO_EXPIRED", "Submit a new request with a fresh idempotency key.", false, 0)
-			expired.action = submissionRetryAction()
-			return expired
-		case "failed":
-			// Terminal failures use their own classifier action (if any),
-			// never a download/status recovery for the already-finished job.
-			failed := classifyTerminalResponse(resp, jobID)
-			if failed.action == nil {
-				failed.action = submissionRetryAction()
+		resp, status, err := get(ctx, id)
+		switch {
+		case err != nil:
+			if e := jobProtocolError(err, id, action); e != nil {
+				return e
 			}
-			return failed
-		case "processing":
-			delay, delayHint = nextStatusDelay(delay, resp)
-			elapsed := time.Since(deadline.Add(-timeout))
-			spin.Update(renderProgress(resp, elapsed))
+			if isPermanentError(err, status) {
+				if watch {
+					return handleStatusErrorWithCredential(err, id, cfg.APIKey)
+				}
+				e := classifyAPIErrorWithCredential(err, status, "", cfg.APIKey)
+				if status == 401 || status == 403 {
+					if e.details == nil {
+						e.details = map[string]any{}
+					}
+					e.details["job_id"] = id
+				}
+				return e
+			}
+			stderrMsg("Status check failed (HTTP %d), retrying...\n", status)
+		case resp.Status == "processing":
+			msg := renderProgress(resp, time.Since(start))
+			if watch {
+				stderrMsg("%s elapsed\n", msg)
+			} else {
+				spin.Update(msg)
+			}
+		case resp.Status == "completed":
+			return complete(resp)
+		case resp.Status == "failed", resp.Status == "expired":
+			if watch {
+				return complete(resp)
+			}
+			if resp.Status == "failed" {
+				return jobFailure(resp, id)
+			}
+			return cliError(1, "job "+id+": audio file has expired. Submit a new request.", "AUDIO_EXPIRED", freshSubmission, false).withJobAction(submissionRetryAction())
+		case watch:
+			return &exitError{code: 1, msg: unexpectedJob + id}
 		default:
-			unexpected := unknownJobStatus(jobID)
-			unexpected.action = recoveryAction(jobID)
-			return unexpected
+			return unknownJobStatus(id).withJobAction(action(id))
 		}
+		delay, hint = nextStatusDelay(delay, resp)
 	}
+	return cliError(1, message, "POLL_TIMEOUT", resume, true).withJobAction(action(id))
+}
+
+func (e *exitError) withJobAction(action *api.CLIAction) *exitError {
+	e.action = action
+	return e
+}
+
+func jobFailure(resp *api.TTSResponse, id string) *exitError {
+	e := classifyTerminalResponse(resp, id)
+	if e.action == nil {
+		e.action = submissionRetryAction()
+	}
+	return e
 }
 
 func nextStatusDelay(previous time.Duration, resp *api.TTSResponse) (time.Duration, *int) {
@@ -397,7 +434,7 @@ func nextPollDelay(previous time.Duration, hint *int) (time.Duration, *int) {
 	const capDelay = 15 * time.Second
 	delay := 3 * time.Second
 	if previous > 0 {
-		delay = minDuration(minDuration(previous, capDelay)*3/2, capDelay)
+		delay = minDuration(min(previous, capDelay)*3/2, capDelay)
 	} else if hint != nil {
 		delay = 2 * time.Second
 	}
@@ -411,15 +448,14 @@ func nextPollDelay(previous time.Duration, hint *int) (time.Duration, *int) {
 }
 
 func pollDelayDeadlineError(jobID string, deadline time.Time, delay time.Duration, retryAfter *int) *exitError {
-	remaining := time.Until(deadline)
-	if delay < remaining {
+	if delay < time.Until(deadline) {
 		return nil
 	}
-	next := fmt.Sprintf("Resume with: ttsbuddy status %s", jobID)
-	message := fmt.Sprintf("polling timed out before the next status check for job %s; %s", jobID, next)
+	next := "Resume with: ttsbuddy status " + jobID
+	message := "polling timed out before the next status check for job " + jobID + "; " + next
 	retrySeconds := 0
-	if retryAfter != nil && *retryAfter >= 0 {
-		retrySeconds = *retryAfter
+	if retryAfter != nil {
+		retrySeconds = max(0, *retryAfter)
 	}
 	return structuredExitError(1, message, "CLI_ERROR", "POLL_TIMEOUT", next, true, retrySeconds)
 }
@@ -427,51 +463,24 @@ func pollDelayDeadlineError(jobID string, deadline time.Time, delay time.Duratio
 func handleCompleted(ctx context.Context, client *api.Client, resp *api.TTSResponse, resolved *config.ResolvedConfig) error {
 	// Validate audio_url BEFORE emitting JSON — ensures --json never returns
 	// exit 0 with an unusable payload. Execute() handles JSON error output.
-	if err := validateCompletedAudioURL(resp, resolved); err != nil {
+	switch err := validateCompletedAudioURL(resp, resolved); {
+	case err != nil:
 		return err
-	}
-
-	if api.CandidateAudioEnabled() && (speakNoDownload || speakOutput == "") {
+	case api.CandidateAudioEnabled() && (speakNoDownload || speakOutput == ""):
 		return renderStatus(resp, resp.JobID, resolved)
-	}
 	// Bare --json mode keeps the response shape and does not download.
 	// An explicit output path opts into download metadata below.
-	if flagJSON && speakOutput == "" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(api.PublicTTSResponse(resp))
-	}
+	case flagJSON && speakOutput == "":
+		return display.PrintJSON(publicJob(resp))
 
-	// --no-download: just show URL
-	if speakNoDownload {
-		fmt.Fprintln(os.Stderr, resp.AudioURL)
+	case speakNoDownload:
+		printStatus("%s\n", resp.AudioURL)
 		renderTranslationMeta(resp)
 		renderCompletionSummary(resp, 0)
 		return nil
 	}
 
-	result, err := downloadCompletedAudio(ctx, client, resp, resolved, speakOutput)
-	if err != nil {
-		return wrapDownloadFailure(ctx, resp.JobID, speakOutput, resp.AudioURL, err)
-	}
-	// -o - writes the raw MP3 directly and has no JSON metadata mode.
-	if result == nil {
-		return nil
-	}
-
-	if flagJSON {
-		payload, err := responseWithDownload(resp, result)
-		if err != nil {
-			return &exitError{code: 1, msg: "encoding download result", err: err}
-		}
-		return json.NewEncoder(os.Stdout).Encode(payload)
-	}
-
-	stderrMsg("Saved to %s\n", result.Path)
-	renderTranslationMeta(resp)
-	renderCompletionSummary(resp, result.Bytes)
-
-	return nil
+	return saveSpeechAudio(ctx, client, resp, resolved, resp.JobID, speakOutput, false)
 }
 
 // A failed transfer does not mean synthesis failed. An expired signed URL
@@ -481,16 +490,14 @@ func finishSpeak(ctx context.Context, client *api.Client, resp *api.TTSResponse,
 	var status *api.DownloadStatusError
 	if refreshStaleLink && ctx.Err() == nil && errors.As(err, &status) {
 		switch status.StatusCode {
-		case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
+		case 400, 403, 404:
 			fresh, _, readErr := client.GetStatus(ctx, resp.JobID)
 			if readErr == nil && fresh.Status == "completed" && fresh.AudioURL != "" && fresh.AudioURL != resp.AudioURL {
 				err = handleCompleted(ctx, client, fresh, resolved)
 			}
 		}
 	}
-	if err != nil {
-		printDownloadFailure(err)
-	}
+	printDownloadFailure(err)
 	return err
 }
 
@@ -499,20 +506,15 @@ func printDownloadFailure(err error) {
 	if !errors.As(err, &dl) || dl.audioURL == "" {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "Download failed: %s\nAudio URL: %s\n", redactDownloadErrorForDisplay(dl.err, dl.audioURL), redactURLForDisplay(dl.audioURL))
+	printStatus("Download failed: %s\nAudio URL: %s\n", redactDownloadErrorForDisplay(dl.err, dl.audioURL), redactURLForDisplay(dl.audioURL))
 }
 
 func redactURLForDisplay(rawURL string) string {
-	if rawURL == "" {
-		return ""
-	}
 	u, err := urlPkg.Parse(rawURL)
 	if err != nil {
 		return "(invalid URL)"
 	}
-	u.RawQuery = ""
-	u.Fragment = ""
-	u.User = nil
+	u.RawQuery, u.Fragment, u.User = "", "", nil
 	return u.String()
 }
 
@@ -523,10 +525,9 @@ func redactDownloadErrorForDisplay(err error, audioURL string) string {
 	msg := err.Error()
 	redacted := redactURLForDisplay(audioURL)
 	for _, sensitive := range sensitiveURLVariants(audioURL) {
-		if sensitive == "" {
-			continue
+		if sensitive != "" {
+			msg = strings.ReplaceAll(msg, sensitive, redacted)
 		}
-		msg = strings.ReplaceAll(msg, sensitive, redacted)
 	}
 	return msg
 }
@@ -540,17 +541,15 @@ func sensitiveURLVariants(rawURL string) []string {
 	if err != nil {
 		return variants
 	}
-	withoutFragment := *u
-	withoutFragment.Fragment = ""
-	if v := withoutFragment.String(); v != rawURL {
-		variants = append(variants, v)
+	noFragment := *u
+	noFragment.Fragment = ""
+	for _, v := range []string{noFragment.String(), u.Redacted()} {
+		if v != rawURL {
+			variants = append(variants, v)
+		}
 	}
-	if v := u.Redacted(); v != rawURL {
+	if v := noFragment.Redacted(); v != rawURL && v != noFragment.String() {
 		variants = append(variants, v)
-	}
-	withoutFragmentRedacted := withoutFragment.Redacted()
-	if withoutFragmentRedacted != rawURL && withoutFragmentRedacted != withoutFragment.String() {
-		variants = append(variants, withoutFragmentRedacted)
 	}
 	if u.User != nil {
 		masked := u.Scheme + "://" + u.User.Username() + ":***@" + u.Host + u.RequestURI()
@@ -576,24 +575,20 @@ func (e *downloadFailure) Unwrap() error {
 }
 
 func validateCompletedAudioURL(resp *api.TTSResponse, resolved *config.ResolvedConfig) error {
+	url := resp.AudioURL
 	if api.CandidateAudioEnabled() {
-		if api.ValidateCandidateAudio(resp.AudioURL, resp.JobID) != nil {
+		if api.ValidateCandidateAudio(url, resp.JobID) != nil {
 			return &exitError{code: 1, msg: "invalid candidate delivery ticket"}
 		}
-		return nil
-	}
-	if resp.AudioURL == "" {
+	} else if url == "" {
 		return &exitError{code: 1, msg: "completed but no audio URL in response"}
-	}
-
-	apiHost := apiHostFromURL(resolved.APIURL)
-	if err := api.ValidateDownloadURL(resp.AudioURL, apiHost); err != nil {
-		if strings.HasPrefix(err.Error(), "invalid download URL:") {
-			return &exitError{code: 1, msg: "invalid audio URL in API response"}
+	} else if err := api.ValidateDownloadURL(url, apiHostFromURL(resolved.APIURL)); err != nil {
+		msg := err.Error()
+		if strings.HasPrefix(msg, "invalid download URL:") {
+			msg = "invalid audio URL in API response"
 		}
-		return &exitError{code: 1, msg: err.Error()}
+		return &exitError{code: 1, msg: msg}
 	}
-
 	return nil
 }
 
@@ -607,23 +602,15 @@ func downloadToStdout(ctx context.Context, audioURL, apiURL string) error {
 	defer cancel()
 
 	resp, err := api.OpenDownload(ctx, audioURL, apiHost)
-	if err != nil {
-		if ctx.Err() != nil {
-			if !flagJSON {
-				fmt.Fprintln(os.Stderr, "\nInterrupted.")
-			}
-			return structuredExitError(130, "interrupted while downloading audio", "CLI_ERROR", "DOWNLOAD_INTERRUPTED", "Retry the same request.", true, 0)
-		}
-		return err
+	if err == nil {
+		defer func() { _ = resp.Body.Close() }()
+		_, err = api.CopyBounded(os.Stdout, resp.Body, 500*1024*1024)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	_, err = api.CopyBounded(os.Stdout, resp.Body, 500*1024*1024)
 	if err != nil && ctx.Err() != nil {
 		if !flagJSON {
-			fmt.Fprintln(os.Stderr, "\nInterrupted.")
+			printStatus("\nInterrupted.\n")
 		}
-		return structuredExitError(130, "interrupted while downloading audio", "CLI_ERROR", "DOWNLOAD_INTERRUPTED", "Retry the same request.", true, 0)
+		return cliError(130, "interrupted while downloading audio", "DOWNLOAD_INTERRUPTED", "Retry the same request.", true)
 	}
 	return err
 }
@@ -642,78 +629,55 @@ func apiHostFromURL(rawURL string) string {
 // The actual 500k UTF-16-unit limit is enforced after reading.
 const maxInputSize = 2*1024*1024 + 1024
 
-func readInput(args []string, filePath string) (text string, inputFile string, fromStdin bool, err error) {
-	hasArg := len(args) > 0 && args[0] != "-"
-	hasStdin := len(args) > 0 && args[0] == "-"
-	hasFile := filePath != ""
-
-	sources := 0
-	if hasArg {
-		sources++
-	}
-	if hasStdin {
-		sources++
-	}
-	if hasFile {
-		sources++
-	}
-
-	if sources == 0 {
-		stat, _ := os.Stdin.Stat()
-		if (stat.Mode() & os.ModeCharDevice) == 0 {
-			t, e := readBounded(os.Stdin)
-			return t, "", true, e
+func readInput(args []string, path string) (string, string, bool, error) {
+	if len(args) > 0 {
+		if path != "" {
+			return "", "", false, speechUsage("only one input source allowed (text argument, -f file, or stdin -)")
 		}
-		return "", "", false, &exitError{code: 2, msg: "no input provided. Use: ttsbuddy speak \"text\", speak -f <file>, or pipe input"}
-	}
-
-	if sources > 1 {
-		return "", "", false, &exitError{code: 2, msg: "only one input source allowed (text argument, -f file, or stdin -)"}
-	}
-
-	if hasArg {
-		return args[0], "", false, nil
-	}
-
-	if hasStdin {
-		t, e := readBounded(os.Stdin)
-		return t, "", true, e
-	}
-
-	// File input — open first, then validate on the fd to close TOCTOU gap
-	f, openErr := os.Open(filePath)
-	if openErr != nil {
-		if os.IsNotExist(openErr) {
-			return "", "", false, &exitError{code: 2, msg: fmt.Sprintf("file not found: %s", filePath)}
+		if args[0] != "-" {
+			return args[0], "", false, nil
 		}
-		return "", "", false, &exitError{code: 1, msg: fmt.Sprintf("reading file: %v", openErr)}
 	}
-	defer func() { _ = f.Close() }()
-
-	info, statErr := f.Stat()
-	if statErr != nil {
-		return "", "", false, &exitError{code: 1, msg: fmt.Sprintf("reading file: %v", statErr)}
+	if path == "" {
+		if len(args) == 0 {
+			if info, err := os.Stdin.Stat(); err != nil || info.Mode()&os.ModeCharDevice != 0 {
+				return "", "", false, speechUsage("no input provided. Use: ttsbuddy speak \"text\", speak -f <file>, or pipe input")
+			}
+		}
+		text, err := readBounded(os.Stdin)
+		return text, "", true, err
+	}
+	// Stat the open file to avoid racing a path replacement.
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return "", "", false, speechUsage("file not found: %s", path)
+	}
+	var info os.FileInfo
+	if err == nil {
+		defer func() { _ = f.Close() }()
+		info, err = f.Stat()
+	}
+	if err != nil {
+		return "", "", false, &exitError{code: 1, msg: "reading file: " + err.Error()}
 	}
 	if !info.Mode().IsRegular() {
-		return "", "", false, &exitError{code: 2, msg: fmt.Sprintf("not a regular file: %s", filePath)}
+		return "", "", false, speechUsage("not a regular file: %s", path)
 	}
-
-	content, readErr := readBounded(f)
-	if readErr != nil {
-		return "", "", false, readErr
+	text, err := readBounded(f)
+	if err != nil {
+		path = ""
 	}
-	return content, filePath, false, nil
+	return text, path, false, err
 }
 
 // readBounded reads from r up to maxInputSize, returning an error if exceeded.
 func readBounded(r io.Reader) (string, error) {
-	limited := io.LimitReader(r, maxInputSize+1)
-	data, err := io.ReadAll(limited)
+	data, err := io.ReadAll(io.LimitReader(r, maxInputSize+1))
 	if err != nil {
-		return "", &exitError{code: 1, msg: fmt.Sprintf("reading input: %v", err)}
+		return "", &exitError{code: 1, msg: "reading input: " + err.Error()}
 	}
 	if len(data) > maxInputSize {
-		return "", &exitError{code: 2, msg: "input too large. The limit is 500,000 characters — split into smaller chunks."}
+		return "", speechUsage("input too large. The limit is 500,000 characters — split into smaller chunks.")
 	}
 	return string(data), nil
 }
@@ -754,46 +718,35 @@ func handleAPIError(err error, status int) error {
 // messages into user-facing output.
 func classifyTerminalResponse(resp *api.TTSResponse, jobID string) *exitError {
 	if resp == nil {
-		return structuredExitError(1, "TTS generation failed", "CLI_ERROR", "SERVICE_ERROR", "Retry the same request with --idempotency-key <same-value>.", true, 0)
+		return cliError(1, "TTS generation failed", "SERVICE_ERROR", retrySameRequest+".", true)
 	}
 	if api.IsJobPersistenceFailure(resp) {
 		return classifyJobPersistenceFailure(resp)
 	}
-	status := 200
-	if resp.Status == "expired" {
-		message := "audio file has expired. Submit a new request."
-		if jobID != "" {
-			message = fmt.Sprintf("Job %s: audio file has expired. Submit a new request.", jobID)
+	var e *exitError
+	const retry = "Submit again with a fresh idempotency key after checking the request."
+	switch {
+	case resp.Status == "expired":
+		e = cliError(1, "audio file has expired. Submit a new request.", "AUDIO_EXPIRED", freshSubmission, false)
+	case resp.Error == nil:
+		e = cliError(1, "TTS generation failed", "SERVICE_ERROR", retry, false)
+	default:
+		e = classifyAPIError(&api.APIResponseError{StatusCode: 200, Response: *resp}, 200)
+		e.retryable, e.nextAction = false, retry
+		if api.NeedsNewIdempotencyKey(resp.Error) {
+			e.nextAction = "Submit again with a fresh idempotency key (for example: --idempotency-key <new-value>)."
 		}
-		return structuredExitError(1, message, "CLI_ERROR", "AUDIO_EXPIRED", "Submit a new request with a fresh idempotency key.", false, 0)
 	}
-	if resp.Error == nil {
-		message := "TTS generation failed"
-		if jobID != "" {
-			message = fmt.Sprintf("Job %s: TTS generation failed", jobID)
-		}
-		return structuredExitError(1, message, "CLI_ERROR", "SERVICE_ERROR", "Submit again with a fresh idempotency key after checking the request.", false, 0)
-	}
-	mapped := classifyAPIError(&api.APIResponseError{StatusCode: status, Response: *resp}, status)
 	if jobID != "" {
-		mapped.msg = fmt.Sprintf("Job %s: %s", jobID, mapped.msg)
+		e.msg = "Job " + jobID + ": " + e.msg
 	}
-	// A cached terminal failure is definitive for this job. Reusing its key
-	// would replay the same failed result, so require a fresh submission key.
-	mapped.nextAction = "Submit again with a fresh idempotency key after checking the request."
-	mapped.retryable = false
-	if api.NeedsNewIdempotencyKey(resp.Error) {
-		mapped.nextAction = "Submit again with a fresh idempotency key (for example: --idempotency-key <new-value>)."
-		mapped.retryable = false
-	}
-	return mapped
+	return e
 }
 
-func stderrMsg(format string, a ...interface{}) {
-	if flagJSON || flagQuiet {
-		return
+func stderrMsg(format string, a ...any) {
+	if !flagJSON && !flagQuiet {
+		printStatus(format, a...)
 	}
-	fmt.Fprintf(os.Stderr, format, a...)
 }
 
 // isPermanentError returns true if the HTTP status indicates a non-retryable error.
@@ -802,9 +755,4 @@ func isPermanentError(err error, httpStatus int) bool {
 	return httpStatus == 400 || httpStatus == 401 || httpStatus == 403 || httpStatus == 404
 }
 
-func minDuration(a, b time.Duration) time.Duration {
-	if a < b {
-		return a
-	}
-	return b
-}
+func minDuration(a, b time.Duration) time.Duration { return min(a, b) }

@@ -1,9 +1,10 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/ngelik/ttsbuddy-cli/internal/config"
@@ -36,75 +37,52 @@ const (
 	RecommendedSpeed = 1.0
 )
 
-var hostedLanguageNames = map[string]string{
-	"ar": "Arabic",
-	"bg": "Bulgarian",
-	"cs": "Czech",
-	"da": "Danish",
-	"de": "German",
-	"el": "Greek",
-	"es": "Spanish",
-	"et": "Estonian",
-	"fi": "Finnish",
-	"fr": "French",
-	"hi": "Hindi",
-	"hr": "Croatian",
-	"hu": "Hungarian",
-	"id": "Indonesian",
-	"it": "Italian",
-	"ja": "Japanese",
-	"ko": "Korean",
-	"lt": "Lithuanian",
-	"lv": "Latvian",
-	"nl": "Dutch",
-	"pl": "Polish",
-	"pt": "Portuguese",
-	"ro": "Romanian",
-	"ru": "Russian",
-	"sk": "Slovak",
-	"sl": "Slovenian",
-	"sv": "Swedish",
-	"tr": "Turkish",
-	"uk": "Ukrainian",
-	"vi": "Vietnamese",
-	"no": "Norwegian",
-}
+var hostedLanguageNames, hostedStyleNativeNames = func() (map[string]string, map[string]map[string][]string) {
+	languages := map[string]string{}
+	names := map[string]map[string][]string{}
+	for _, row := range []struct{ code, language, female, male string }{
+		{"ar", "Arabic", "ليان مريم نور سارة ياسمين", "عمر علي يوسف كريم سامي"},
+		{"bg", "Bulgarian", "София Мария Елена Ива Анна", "Георги Иван Никола Димитър Мартин"},
+		{"cs", "Czech", "Eliška Anna Tereza Adéla Sofie", "Jakub Jan Tomáš Matěj Adam"},
+		{"da", "Danish", "Emma Freja Clara Ida Sofie", "William Noah Oscar Emil Oliver"},
+		{"de", "German", "Emilia Hannah Mia Lina Clara", "Noah Leon Finn Paul Elias"},
+		{"el", "Greek", "Μαρία Ελένη Σοφία Άννα Κατερίνα", "Γιώργος Νίκος Γιάννης Δημήτρης Αλέξανδρος"},
+		{"es", "Spanish", "Lucía Sofía Valentina Camila Isabella", "Mateo Santiago Diego Alejandro Nicolás"},
+		{"et", "Estonian", "Mia Sofia Emma Liisa Laura", "Rasmus Karl Markus Robin Oliver"},
+		{"fi", "Finnish", "Aino Eevi Sofia Helmi Aada", "Eino Leo Onni Väinö Oliver"},
+		{"fr", "French", "Camille Léa Chloé Manon Inès", "Louis Hugo Jules Lucas Gabriel"},
+		{"hi", "Hindi", "अनन्या प्रिया काव्या नंदिनी ईशा", "आरव अर्जुन विवान रोहन कबीर"},
+		{"hr", "Croatian", "Mia Ema Lucija Petra Lana", "Luka Ivan Marko Petar Matej"},
+		{"hu", "Hungarian", "Anna Luca Lili Emma Zsófia", "Bence Máté Levente Ádám Dániel"},
+		{"id", "Indonesian", "Ayu Sari Dewi Putri Rina", "Bima Rizky Andi Dimas Arif"},
+		{"it", "Italian", "Sofia Giulia Aurora Alice Ginevra", "Leonardo Francesco Alessandro Lorenzo Matteo"},
+		{"ja", "Japanese", "結衣 咲良 美咲 陽葵 葵", "蓮 陽翔 湊 大和 悠真"},
+		{"ko", "Korean", "서연 지민 하은 수아 나윤", "민준 서준 도윤 지호 하준"},
+		{"lt", "Lithuanian", "Emilija Gabija Austėja Kamilė Ieva", "Matas Lukas Dominykas Nojus Jokūbas"},
+		{"lv", "Latvian", "Sofija Emīlija Alise Anna Marta", "Roberts Olivers Markuss Emīls Rūdolfs"},
+		{"nl", "Dutch", "Emma Sophie Julia Mila Tess", "Daan Noah Lucas Sem Levi"},
+		{"pl", "Polish", "Zofia Zuzanna Hanna Maja Julia", "Antoni Jan Aleksander Franciszek Jakub"},
+		{"pt", "Portuguese", "Sofia Alice Laura Valentina Helena", "Miguel Davi Gabriel Rafael Lucas"},
+		{"ro", "Romanian", "Maria Ioana Sofia Elena Ana", "Andrei Alexandru Matei Luca David"},
+		{"ru", "Russian", "София Мария Анна Алиса Полина", "Александр Михаил Артём Дмитрий Иван"},
+		{"sk", "Slovak", "Sofia Ema Nina Viktória Natália", "Jakub Adam Samuel Tomáš Matej"},
+		{"sl", "Slovenian", "Ema Zala Mia Lana Nika", "Luka Nik Jakob Filip Žan"},
+		{"sv", "Swedish", "Alice Maja Elsa Astrid Alma", "William Liam Noah Elias Oscar"},
+		{"tr", "Turkish", "Zeynep Elif Defne Asya Ece", "Yusuf Emir Ömer Kerem Mert"},
+		{"uk", "Ukrainian", "Софія Марія Анна Анастасія Олена", "Артем Максим Олександр Дмитро Богдан"},
+		{"vi", "Vietnamese", "Linh Mai An Hương Thảo", "Minh Nam Dũng Huy Quân"},
+		{"no", "Norwegian", "", ""},
+	} {
+		languages[row.code] = row.language
+		if row.female != "" {
+			names[row.code] = map[string][]string{"Female": strings.Fields(row.female), "Male": strings.Fields(row.male)}
+		}
+	}
+	return languages, names
+}()
 
 var hostedStyleLanguageCodes = []string{
 	"bg", "cs", "da", "el", "et", "hr", "hu", "id", "lt", "lv", "ro", "ru", "sk", "sl", "tr", "uk", "vi",
-}
-
-var hostedStyleNativeNames = map[string]map[string][]string{
-	"ar": {"Female": {"ليان", "مريم", "نور", "سارة", "ياسمين"}, "Male": {"عمر", "علي", "يوسف", "كريم", "سامي"}},
-	"bg": {"Female": {"София", "Мария", "Елена", "Ива", "Анна"}, "Male": {"Георги", "Иван", "Никола", "Димитър", "Мартин"}},
-	"cs": {"Female": {"Eliška", "Anna", "Tereza", "Adéla", "Sofie"}, "Male": {"Jakub", "Jan", "Tomáš", "Matěj", "Adam"}},
-	"da": {"Female": {"Emma", "Freja", "Clara", "Ida", "Sofie"}, "Male": {"William", "Noah", "Oscar", "Emil", "Oliver"}},
-	"de": {"Female": {"Emilia", "Hannah", "Mia", "Lina", "Clara"}, "Male": {"Noah", "Leon", "Finn", "Paul", "Elias"}},
-	"el": {"Female": {"Μαρία", "Ελένη", "Σοφία", "Άννα", "Κατερίνα"}, "Male": {"Γιώργος", "Νίκος", "Γιάννης", "Δημήτρης", "Αλέξανδρος"}},
-	"es": {"Female": {"Lucía", "Sofía", "Valentina", "Camila", "Isabella"}, "Male": {"Mateo", "Santiago", "Diego", "Alejandro", "Nicolás"}},
-	"et": {"Female": {"Mia", "Sofia", "Emma", "Liisa", "Laura"}, "Male": {"Rasmus", "Karl", "Markus", "Robin", "Oliver"}},
-	"fi": {"Female": {"Aino", "Eevi", "Sofia", "Helmi", "Aada"}, "Male": {"Eino", "Leo", "Onni", "Väinö", "Oliver"}},
-	"fr": {"Female": {"Camille", "Léa", "Chloé", "Manon", "Inès"}, "Male": {"Louis", "Hugo", "Jules", "Lucas", "Gabriel"}},
-	"hi": {"Female": {"अनन्या", "प्रिया", "काव्या", "नंदिनी", "ईशा"}, "Male": {"आरव", "अर्जुन", "विवान", "रोहन", "कबीर"}},
-	"hr": {"Female": {"Mia", "Ema", "Lucija", "Petra", "Lana"}, "Male": {"Luka", "Ivan", "Marko", "Petar", "Matej"}},
-	"hu": {"Female": {"Anna", "Luca", "Lili", "Emma", "Zsófia"}, "Male": {"Bence", "Máté", "Levente", "Ádám", "Dániel"}},
-	"id": {"Female": {"Ayu", "Sari", "Dewi", "Putri", "Rina"}, "Male": {"Bima", "Rizky", "Andi", "Dimas", "Arif"}},
-	"it": {"Female": {"Sofia", "Giulia", "Aurora", "Alice", "Ginevra"}, "Male": {"Leonardo", "Francesco", "Alessandro", "Lorenzo", "Matteo"}},
-	"ja": {"Female": {"結衣", "咲良", "美咲", "陽葵", "葵"}, "Male": {"蓮", "陽翔", "湊", "大和", "悠真"}},
-	"ko": {"Female": {"서연", "지민", "하은", "수아", "나윤"}, "Male": {"민준", "서준", "도윤", "지호", "하준"}},
-	"lt": {"Female": {"Emilija", "Gabija", "Austėja", "Kamilė", "Ieva"}, "Male": {"Matas", "Lukas", "Dominykas", "Nojus", "Jokūbas"}},
-	"lv": {"Female": {"Sofija", "Emīlija", "Alise", "Anna", "Marta"}, "Male": {"Roberts", "Olivers", "Markuss", "Emīls", "Rūdolfs"}},
-	"nl": {"Female": {"Emma", "Sophie", "Julia", "Mila", "Tess"}, "Male": {"Daan", "Noah", "Lucas", "Sem", "Levi"}},
-	"pl": {"Female": {"Zofia", "Zuzanna", "Hanna", "Maja", "Julia"}, "Male": {"Antoni", "Jan", "Aleksander", "Franciszek", "Jakub"}},
-	"pt": {"Female": {"Sofia", "Alice", "Laura", "Valentina", "Helena"}, "Male": {"Miguel", "Davi", "Gabriel", "Rafael", "Lucas"}},
-	"ro": {"Female": {"Maria", "Ioana", "Sofia", "Elena", "Ana"}, "Male": {"Andrei", "Alexandru", "Matei", "Luca", "David"}},
-	"ru": {"Female": {"София", "Мария", "Анна", "Алиса", "Полина"}, "Male": {"Александр", "Михаил", "Артём", "Дмитрий", "Иван"}},
-	"sk": {"Female": {"Sofia", "Ema", "Nina", "Viktória", "Natália"}, "Male": {"Jakub", "Adam", "Samuel", "Tomáš", "Matej"}},
-	"sl": {"Female": {"Ema", "Zala", "Mia", "Lana", "Nika"}, "Male": {"Luka", "Nik", "Jakob", "Filip", "Žan"}},
-	"sv": {"Female": {"Alice", "Maja", "Elsa", "Astrid", "Alma"}, "Male": {"William", "Liam", "Noah", "Elias", "Oscar"}},
-	"tr": {"Female": {"Zeynep", "Elif", "Defne", "Asya", "Ece"}, "Male": {"Yusuf", "Emir", "Ömer", "Kerem", "Mert"}},
-	"uk": {"Female": {"Софія", "Марія", "Анна", "Анастасія", "Олена"}, "Male": {"Артем", "Максим", "Олександр", "Дмитро", "Богдан"}},
-	"vi": {"Female": {"Linh", "Mai", "An", "Hương", "Thảo"}, "Male": {"Minh", "Nam", "Dũng", "Huy", "Quân"}},
 }
 
 type englishVoiceSpec struct {
@@ -114,38 +92,21 @@ type englishVoiceSpec struct {
 	gender     string
 }
 
-// The suffix is used only to validate old catalog rows against their verified
-// speaker metadata. It is never returned as a public voice identity.
-var englishVoiceSpecs = []englishVoiceSpec{
-	{"af_alloy", "Alloy", "en-us", "female"},
-	{"af_aoede", "Aoede", "en-us", "female"},
-	{"af_bella", "Bella", "en-us", "female"},
-	{"af_heart", "Heart", "en-us", "female"},
-	{"af_jessica", "Jessica", "en-us", "female"},
-	{"af_kore", "Kore", "en-us", "female"},
-	{"af_nicole", "Nicole", "en-us", "female"},
-	{"af_nova", "Nova", "en-us", "female"},
-	{"af_river", "River", "en-us", "female"},
-	{"af_sarah", "Sarah", "en-us", "female"},
-	{"af_sky", "Sky", "en-us", "female"},
-	{"am_adam", "Adam", "en-us", "male"},
-	{"am_echo", "Echo", "en-us", "male"},
-	{"am_eric", "Eric", "en-us", "male"},
-	{"am_fenrir", "Fenrir", "en-us", "male"},
-	{"am_liam", "Liam", "en-us", "male"},
-	{"am_michael", "Michael", "en-us", "male"},
-	{"am_onyx", "Onyx", "en-us", "male"},
-	{"am_puck", "Puck", "en-us", "male"},
-	{"am_santa", "Santa", "en-us", "male"},
-	{"bf_alice", "Alice", "en-gb", "female"},
-	{"bf_emma", "Emma", "en-gb", "female"},
-	{"bf_isabella", "Isabella", "en-gb", "female"},
-	{"bf_lily", "Lily", "en-gb", "female"},
-	{"bm_daniel", "Daniel", "en-gb", "male"},
-	{"bm_fable", "Fable", "en-gb", "male"},
-	{"bm_george", "George", "en-gb", "male"},
-	{"bm_lewis", "Lewis", "en-gb", "male"},
-}
+// Legacy suffixes are for validation only. Public IDs always use the locale.
+var englishVoiceSpecs = func() []englishVoiceSpec {
+	var specs []englishVoiceSpec
+	for _, group := range []struct{ prefix, locale, gender, names string }{
+		{"af_", "en-us", "female", "Alloy Aoede Bella Heart Jessica Kore Nicole Nova River Sarah Sky"},
+		{"am_", "en-us", "male", "Adam Echo Eric Fenrir Liam Michael Onyx Puck Santa"},
+		{"bf_", "en-gb", "female", "Alice Emma Isabella Lily"},
+		{"bm_", "en-gb", "male", "Daniel Fable George Lewis"},
+	} {
+		for _, name := range strings.Fields(group.names) {
+			specs = append(specs, englishVoiceSpec{group.prefix + strings.ToLower(name), name, group.locale, group.gender})
+		}
+	}
+	return specs
+}()
 
 var englishVoicesByID, englishVoicesByWireSuffix = buildEnglishVoices()
 
@@ -154,7 +115,7 @@ func buildEnglishVoices() (map[string]Voice, map[string]englishVoiceSpec) {
 	bySuffix := make(map[string]englishVoiceSpec, len(englishVoiceSpecs))
 	for _, spec := range englishVoiceSpecs {
 		publicName := strings.ToLower(spec.name)
-		id := "voice:" + spec.locale + "-" + publicName
+		id := englishPublicID(spec)
 		language, accent := "American English", "en-US"
 		if spec.locale == "en-gb" {
 			language, accent = "British English", "en-GB"
@@ -192,7 +153,7 @@ func PublicVoiceID(id string) string {
 }
 
 func englishVoiceID(id string) (string, bool) {
-	normalized := strings.ToLower(strings.TrimSpace(id))
+	normalized := normalizeFilterValue(id)
 	if _, ok := englishVoicesByID[normalized]; ok {
 		return normalized, true
 	}
@@ -210,18 +171,11 @@ func englishVoiceID(id string) (string, bool) {
 // Voice codes verified against the live API at /api/v1/voices.
 func CuratedVoices() []Voice {
 	voices := make([]Voice, 0, len(englishVoicesByID)+len(hostedVoiceRows))
-	for _, voice := range englishVoicesByID {
-		voices = append(voices, voice)
+	for _, v := range englishVoicesByID {
+		voices = append(voices, withVoiceCapabilities(v))
 	}
 	SortVoices(voices)
-
-	voices = append(voices, canonicalHostedVoices()...)
-
-	for i := range voices {
-		voices[i] = withVoiceCapabilities(voices[i])
-	}
-
-	return voices
+	return append(voices, canonicalHostedVoices()...)
 }
 
 // RetainedVoices returns only canonical voice-language pairs in the current
@@ -252,49 +206,33 @@ func RetainedVoices(voices []Voice) []Voice {
 func IsRetainedVoiceLanguagePair(voiceID, languageCode string) bool {
 	id := CanonicalVoiceID(voiceID)
 	language := CanonicalRetainedLanguageCode(id, languageCode)
-	if _, ok := englishVoicesByID[id]; ok {
-		return language == "en"
+	if v, ok := namedVoice(id); ok {
+		return language == v.LanguageCode
 	}
-	if named, ok := hostedNamedVoiceByID[id]; ok {
-		return language == named.LanguageCode
-	}
-	style := canonicalHostedStyleVoiceID(id)
-	if style == "" {
-		return false
-	}
-	for _, code := range hostedStyleLanguageCodes {
-		if language == code {
-			return true
-		}
-	}
-	return false
+	return canonicalHostedStyleVoiceID(id) != "" && IsHostedStyleLanguageCode(language)
 }
 
-// CanonicalRetainedLanguageCode accepts an English voice's matching regional locale.
+func namedVoice(id string) (Voice, bool) {
+	if v, ok := englishVoicesByID[id]; ok {
+		return v, true
+	}
+	v, ok := hostedNamedVoiceByID[id]
+	return v, ok
+}
+
+// A regional tag collapses to the language only for a matching voice.
 func CanonicalRetainedLanguageCode(voiceID, languageCode string) string {
-	voiceID = CanonicalVoiceID(voiceID)
-	languageCode = config.NormalizeLanguageCode(languageCode)
-	if voice, ok := englishVoicesByID[voiceID]; ok {
-		if languageCode == "en" || languageCode == voice.LocaleCode {
-			return "en"
-		}
-		// Keep a mismatched regional tag intact so it cannot collapse to English.
-		return languageCode
+	language := config.NormalizeLanguageCode(languageCode)
+	if v, ok := namedVoice(CanonicalVoiceID(voiceID)); ok && language == v.LocaleCode {
+		return v.LanguageCode
 	}
-	if named, ok := hostedNamedVoiceByID[voiceID]; ok {
-		if languageCode == strings.ToLower(named.LocaleCode) || languageCode == strings.ToLower(named.LanguageCode) {
-			return named.LanguageCode
-		}
-		// A different Spanish region, for example, must remain distinguishable.
-		return languageCode
-	}
-	return languageCode
+	return language
 }
 
 // CanonicalVoiceID normalizes supported current voice IDs and aliases. It
 // returns an empty string for retired or unknown IDs.
 func CanonicalVoiceID(voiceID string) string {
-	normalized := strings.ToLower(strings.TrimSpace(voiceID))
+	normalized := normalizeFilterValue(voiceID)
 	if publicID, ok := englishVoiceID(normalized); ok {
 		return publicID
 	}
@@ -341,30 +279,26 @@ func FilterVoices(voices []Voice, languageCode, engine string) []Voice {
 
 // SortVoices applies the stable ordering used by the voices command.
 func SortVoices(voices []Voice) {
-	sort.SliceStable(voices, func(i, j int) bool {
-		left, right := voices[i], voices[j]
-		if left.Language != right.Language {
-			return left.Language < right.Language
+	slices.SortStableFunc(voices, func(a, b Voice) int {
+		if a.Language != b.Language {
+			return cmp.Compare(a.Language, b.Language)
 		}
-		if left.ID != right.ID {
-			if left.ID == "ru_m" || right.ID == "ru_m" {
-				return left.ID == "ru_m"
+		if (a.ID == "ru_m") != (b.ID == "ru_m") {
+			if a.ID == "ru_m" {
+				return -1
 			}
-			return left.ID < right.ID
+			return 1
 		}
-		if left.LanguageCode != right.LanguageCode {
-			return left.LanguageCode < right.LanguageCode
+		premium := 0
+		if a.IsPremium != b.IsPremium {
+			premium = 1
+			if a.IsPremium {
+				premium = -1
+			}
 		}
-		if left.Engine != right.Engine {
-			return left.Engine < right.Engine
-		}
-		if left.Name != right.Name {
-			return left.Name < right.Name
-		}
-		if left.Gender != right.Gender {
-			return left.Gender < right.Gender
-		}
-		return left.IsPremium && !right.IsPremium
+		return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.LanguageCode, b.LanguageCode),
+			cmp.Compare(a.Engine, b.Engine), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Gender, b.Gender),
+			premium)
 	})
 }
 
@@ -396,86 +330,48 @@ func withVoiceCapabilities(voice Voice) Voice {
 	if IsRussianVoice(voice.ID) {
 		minSpeed = RussianSpeedMin
 	}
-	maxSpeed := AcceptedSpeedMax
-	recommendedSpeed := RecommendedSpeed
 	voice.MinSpeed = &minSpeed
-	voice.MaxSpeed = &maxSpeed
-	voice.RecommendedSpeed = &recommendedSpeed
+	maxSpeed, recommended := AcceptedSpeedMax, RecommendedSpeed
+	voice.MaxSpeed, voice.RecommendedSpeed = &maxSpeed, &recommended
 	return voice
 }
 
 // parseVoiceResponse parses the upstream TTS API voice response.
 // Tolerant to schema expansion — maps only the fields we need.
 func parseVoiceResponse(raw json.RawMessage) ([]Voice, error) {
-	var arr []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &arr); err == nil {
-		if len(arr) == 0 {
-			return []Voice{}, nil
+	var rows []catalogRow
+	if json.Unmarshal(raw, &rows) != nil {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(raw, &obj) == nil && obj["voices"] != nil {
+			return parseVoiceResponse(obj["voices"])
 		}
-		english, err := validateEnglishCatalogRows(arr)
-		if err != nil {
-			return nil, err
-		}
-		var voices []Voice
-		for _, item := range arr {
-			var candidates []string
-			for _, key := range []string{"voice_id", "code", "id"} {
-				if value, ok := item[key]; ok {
-					var candidate string
-					if json.Unmarshal(value, &candidate) != nil {
-						candidates = append(candidates, "")
-						continue
-					}
-					candidates = append(candidates, candidate)
-				}
-			}
-			if len(candidates) == 0 {
-				continue
-			}
-			id := canonicalCatalogVoiceID(candidates[0], english.wireToPublic)
-			consistent := id != ""
-			for _, candidate := range candidates[1:] {
-				if canonicalCatalogVoiceID(candidate, english.wireToPublic) != id {
-					consistent = false
-				}
-			}
-			if !consistent {
-				continue
-			}
-
-			v := Voice{ID: id}
-			_ = json.Unmarshal(item["name"], &v.Name)
-			_ = json.Unmarshal(item["gender"], &v.Gender)
-			_ = json.Unmarshal(item["language"], &v.Language)
-			_ = json.Unmarshal(item["language_code"], &v.LanguageCode)
-			_ = json.Unmarshal(item["locale_code"], &v.LocaleCode)
-			_ = json.Unmarshal(item["engine"], &v.Engine)
-			_ = json.Unmarshal(item["preview_url"], &v.PreviewURL)
-			_ = json.Unmarshal(item["is_premium"], &v.IsPremium)
-			v.LanguageCode = strings.ToLower(strings.TrimSpace(v.LanguageCode))
-
-			codes := stringSliceRaw(item["supported_language_codes"])
-			if len(codes) == 0 {
-				codes = []string{v.LanguageCode}
-			}
-			voices = append(voices, expandVoiceModes(v, codes)...)
-		}
-		voices = RetainedVoices(voices)
-		if len(voices) > 0 {
-			return voices, nil
-		}
-		return nil, fmt.Errorf("voice response contained %d items but none had a valid retained voice-language pair", len(arr))
+		return nil, fmt.Errorf("unexpected voice response format")
 	}
-
-	// Try object with voices array
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err == nil {
-		if voicesRaw, ok := obj["voices"]; ok {
-			return parseVoiceResponse(voicesRaw)
-		}
+	if len(rows) == 0 {
+		return []Voice{}, nil
 	}
-
-	return nil, fmt.Errorf("unexpected voice response format")
+	english, err := validateEnglishCatalogRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	var voices []Voice
+	for _, row := range rows {
+		_, id := catalogIDs(row, english, false)
+		if id == "" {
+			continue
+		}
+		v := rowVoice(row)
+		v.ID = id
+		codes := stringSliceRaw(row["supported_language_codes"])
+		if len(codes) == 0 {
+			codes = []string{v.LanguageCode}
+		}
+		voices = append(voices, expandVoiceModes(v, codes)...)
+	}
+	if retained := RetainedVoices(voices); len(retained) > 0 {
+		return retained, nil
+	}
+	return nil, fmt.Errorf("voice response contained %d items but none had a valid retained voice-language pair", len(rows))
 }
 
 func expandVoiceModes(voice Voice, supportedLanguageCodes []string) []Voice {
@@ -489,41 +385,29 @@ func expandVoiceModes(voice Voice, supportedLanguageCodes []string) []Voice {
 		}
 		return nil
 	}
+	if voice.Engine != "" && !strings.EqualFold(strings.TrimSpace(voice.Engine), "hosted") {
+		return nil
+	}
+	voice.Engine = "hosted"
 	if named, ok := hostedNamedVoiceByID[voice.ID]; ok {
-		if voice.Engine != "" && !strings.EqualFold(strings.TrimSpace(voice.Engine), "hosted") {
-			return nil
-		}
 		if voice.LanguageCode != named.LanguageCode || voice.LocaleCode != named.LocaleCode {
 			return nil
 		}
-		voice.Engine = "hosted"
 		return []Voice{withVoiceCapabilities(voice)}
 	}
-	id := canonicalHostedStyleVoiceID(voice.ID)
-	if id == "" || (voice.Engine != "" && !strings.EqualFold(strings.TrimSpace(voice.Engine), "hosted")) {
+	voice.ID = canonicalHostedStyleVoiceID(voice.ID)
+	if voice.ID == "" {
 		return nil
 	}
-	voice.ID = id
 	seen := map[string]bool{}
 	var expanded []Voice
 	for _, rawCode := range supportedLanguageCodes {
-		code := strings.ToLower(strings.TrimSpace(rawCode))
-		if code == "" || seen[code] {
-			continue
-		}
-		allowed := false
-		for _, styleLanguage := range hostedStyleLanguageCodes {
-			if code == styleLanguage {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
+		code := normalizeFilterValue(rawCode)
+		if seen[code] || !IsHostedStyleLanguageCode(code) {
 			continue
 		}
 		seen[code] = true
 		mode := voice
-		mode.Engine = "hosted"
 		mode.LanguageCode = code
 		mode.LocaleCode = code
 		mode.Language = languageName(code)
@@ -534,18 +418,9 @@ func expandVoiceModes(voice Voice, supportedLanguageCodes []string) []Voice {
 }
 
 func canonicalHostedStyleVoiceID(voiceID string) string {
-	normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(voiceID)), "+a")
-	if len(normalized) == 5 && strings.HasPrefix(normalized, "st_") {
-		voiceNumber := normalized[4]
-		if (normalized[3] == 'f' || normalized[3] == 'm') && voiceNumber >= '1' && voiceNumber <= '5' {
-			return normalized
-		}
-	}
-	if len(normalized) == 2 {
-		voiceNumber := normalized[1]
-		if (normalized[0] == 'f' || normalized[0] == 'm') && voiceNumber >= '1' && voiceNumber <= '5' {
-			return "st_" + normalized
-		}
+	suffix := strings.TrimPrefix(strings.TrimSuffix(normalizeFilterValue(voiceID), "+a"), "st_")
+	if len(suffix) == 2 && (suffix[0] == 'f' || suffix[0] == 'm') && suffix[1] >= '1' && suffix[1] <= '5' {
+		return "st_" + suffix
 	}
 	return ""
 }
@@ -564,23 +439,14 @@ func hostedStyleDisplayName(voiceID, languageCode, gender, fallback string) stri
 	}
 
 	index := int(parts[1][0] - '1')
-	if index < 0 || index > 4 {
-		return fallback
+	if index <= 4 {
+		for key, names := range hostedStyleNativeNames[languageCode] {
+			if strings.EqualFold(gender, key) && index < len(names) {
+				return names[index]
+			}
+		}
 	}
-
-	namesByGender := hostedStyleNativeNames[languageCode]
-	genderKey := ""
-	switch {
-	case strings.EqualFold(gender, "female"):
-		genderKey = "Female"
-	case strings.EqualFold(gender, "male"):
-		genderKey = "Male"
-	}
-	names := namesByGender[genderKey]
-	if len(names) <= index {
-		return fallback
-	}
-	return names[index]
+	return fallback
 }
 
 func stringSliceRaw(value json.RawMessage) []string {

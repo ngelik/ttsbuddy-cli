@@ -1,9 +1,6 @@
 package config
 
 import (
-	"encoding/json"
-	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 )
@@ -22,45 +19,14 @@ func SaveLastJob(jobID string) error {
 		return err
 	}
 
-	lj := LastJob{
-		JobID:     jobID,
-		Timestamp: time.Now().UTC(),
-	}
-
-	data, err := json.MarshalIndent(lj, "", "  ")
-	if err != nil {
-		return fmt.Errorf("cannot marshal last job: %w", err)
-	}
-	data = append(data, '\n')
-
-	path := filepath.Join(dir, "last_job.json")
-	return atomicWriteFile(path, data, 0600)
+	return writeIndented(filepath.Join(dir, "last_job.json"), "last job", LastJob{jobID, time.Now().UTC()})
 }
 
-// LoadLastJob reads the most recent job.
-// Returns (nil, nil) if the file doesn't exist (normal).
-// Returns (nil, error) for real failures (permission denied, corruption).
 func LoadLastJob() (*LastJob, error) {
-	dir, err := configDir()
-	if err != nil {
-		return nil, fmt.Errorf("config directory: %w", err)
+	var job LastJob
+	err := readJSON("last_job.json", &job, "reading last job", "parsing last job")
+	if err != nil || job.JobID == "" {
+		return nil, err
 	}
-
-	path := filepath.Join(dir, "last_job.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil // normal: no job saved yet
-		}
-		return nil, fmt.Errorf("reading last job: %w", err)
-	}
-
-	var lj LastJob
-	if err := json.Unmarshal(data, &lj); err != nil {
-		return nil, fmt.Errorf("parsing last job: %w", err)
-	}
-	if lj.JobID == "" {
-		return nil, nil
-	}
-	return &lj, nil
+	return &job, nil
 }

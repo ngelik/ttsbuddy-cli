@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,32 +14,23 @@ var safeVoiceRe = regexp.MustCompile(`[^a-z0-9_]`)
 // sanitizeVoice strips any characters that could cause path traversal or
 // unexpected filenames. Only lowercase alphanumeric and underscore survive.
 func sanitizeVoice(voice string) string {
-	s := safeVoiceRe.ReplaceAllString(voice, "")
-	if s == "" {
-		return "unknown"
-	}
-	return s
+	return cmp.Or(safeVoiceRe.ReplaceAllString(voice, ""), "unknown")
 }
 
-// AutoFilename generates a deterministic output filename.
-// Pattern: ttsbuddy-YYYYMMDD-HHMMSS-<voice>.mp3
-// Appends -2, -3, etc. on collision. Voice is sanitized to prevent path traversal.
+// AutoFilename tries the unsuffixed voice first, then -2 through -999.
 func AutoFilename(voice, outputDir string) string {
 	now := time.Now()
-	base := fmt.Sprintf("ttsbuddy-%s-%s", now.Format("20060102-150405"), sanitizeVoice(voice))
-
-	path := filepath.Join(outputDir, base+".mp3")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return path
-	}
-
-	for i := 2; i <= 999; i++ {
-		path = filepath.Join(outputDir, fmt.Sprintf("%s-%d.mp3", base, i))
+	voice = sanitizeVoice(voice)
+	base := "ttsbuddy-" + now.Format("20060102-150405") + "-" + voice
+	for i := 1; i <= 999; i++ {
+		name := base
+		if i > 1 {
+			name += fmt.Sprintf("-%d", i)
+		}
+		path := filepath.Join(outputDir, name+".mp3")
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			return path
 		}
 	}
-
-	// Extremely unlikely: fall back to timestamp with nanoseconds
-	return filepath.Join(outputDir, fmt.Sprintf("ttsbuddy-%d-%s.mp3", now.UnixNano(), sanitizeVoice(voice)))
+	return filepath.Join(outputDir, fmt.Sprintf("ttsbuddy-%d-%s.mp3", now.UnixNano(), voice))
 }
