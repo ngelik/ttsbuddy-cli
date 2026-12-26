@@ -12,7 +12,7 @@ import (
 )
 
 func TestProductionCatalogDiscovery(t *testing.T) {
-	legacy, err := json.Marshal(CuratedVoices())
+	legacy, err := json.Marshal(curatedNonRussianVoices())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestProductionCatalogDiscovery(t *testing.T) {
 				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {mime}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
 			catalog, err := NewClient("", "fake", "dev").FetchHostedCatalog(context.Background(), config.DefaultTTSAPIBaseURL)
-			if (err == nil) != tc.valid || calls != tc.calls || (err == nil && len(catalog.Voices) != 321) {
+			if (err == nil) != tc.valid || calls != tc.calls || (err == nil && len(catalog.Voices) != 311) {
 				t.Fatalf("unexpected catalog result: %v calls=%d", err, calls)
 			}
 		})

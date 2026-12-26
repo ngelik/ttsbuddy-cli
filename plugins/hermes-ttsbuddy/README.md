@@ -2,6 +2,13 @@
 
 This native Hermes provider invokes the installed TTS Buddy CLI for authentication, submission, polling, and MP3 downloads. The CLI sends synthesis text to the TTS Buddy API and uses the account's available usage quota; each synthesis is marked with the `agent` execution context. The plugin does not install software, log in, or purchase plans. Account deletion forwarding requires TTS Buddy CLI 0.16.0 or newer. The minimum Hermes version is 0.21.7.
 
+## What changed in 0.2.3
+
+Russian speech uses Алексей (`ru_m`, default) or Ирина (`ru_f`) at 0.8× to 1.5×.
+If you saved a Russian style voice, choose one of these two voices before submitting.
+Run `ttsbuddy voices --offline --language ru` on the Hermes host. If either voice
+is missing, update the CLI and reopen the picker.
+
 ## What changed in 0.2.2
 
 - Browse voices offline. Changing the profile language reuses the bundled catalog. Replacing the CLI reloads it on the next lookup.
@@ -11,7 +18,7 @@ This native Hermes provider invokes the installed TTS Buddy CLI for authenticati
 
 ## Install
 
-Use Hermes 0.21.7 or newer and [TTS Buddy CLI 0.21.2](https://github.com/ngelik/ttsbuddy-cli/releases/tag/v0.21.2) on the machine that runs Hermes. Check the [installation guide](https://www.ttsbuddy.com/docs/developers/hermes-plugin) for the exact 0.2.2 commit while the catalog update is in review. Once the catalog lists 0.2.2, install by name.
+Use Hermes 0.21.7 or newer and the [latest TTS Buddy CLI](https://github.com/ngelik/ttsbuddy-cli/releases/latest) on the machine that runs Hermes. See the [installation guide](https://www.ttsbuddy.com/docs/developers/hermes-plugin). Once the Hermes catalog lists 0.2.3, install by name.
 
 ```bash
 ttsbuddy --version
@@ -58,8 +65,8 @@ eligibility. `poll_timeout_seconds` must be between 30 and 1800.
 
 English picker IDs use locale and voice names, such as `voice:en-us-heart` and
 `voice:en-gb-emma`. Hermes preserves the spelling of older saved English IDs so
-the CLI can verify them against the current catalog. Non-English style IDs
-remain supported. For Norwegian, set `language: "no"` in YAML
+the CLI can verify them against the current catalog. Existing style IDs remain available outside Russian.
+For Norwegian, set `language: "no"` in YAML
 and select a Norwegian voice from the picker.
 
 Choose one credential route for the active profile:

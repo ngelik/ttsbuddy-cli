@@ -69,6 +69,10 @@ func submissionCatalog(ctx context.Context, settings *config.ResolvedConfig, eng
 	return catalog, checkVoiceCatalog(mode, err, english)
 }
 
+func retiredRussianVoiceError() error {
+	return cliError(2, config.RetiredRussianVoiceMessage, "VOICE_RETIRED", "Use --voice ru_m or --voice ru_f.", false)
+}
+
 func russianSpeedError() error {
 	return &exitError{code: 2, msg: "speed for ru_m and ru_f must be between 0.8 and 1.5"}
 }
@@ -76,6 +80,9 @@ func russianSpeedError() error {
 func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig, voice, language string,
 	speed float64, defaulted bool) (string, string, error) {
 	language = config.NormalizeLanguageCode(language)
+	if !defaulted && config.IsRetiredRussianVoice(voice, language) {
+		return "", "", retiredRussianVoiceError()
+	}
 	if isRecordedDemo(settings) {
 		language = api.CanonicalRetainedLanguageCode(voice, language)
 		if validSubmissionVoice(settings, voice, language, speed) {
@@ -93,6 +100,9 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 			return "", "", unavailableVoiceError()
 		}
 	} else {
+		if language == "ru" && catalog.LanguageDefaults["ru"].ID != "ru_m" {
+			return "", "", cliError(1, "Russian speech is temporarily unavailable", "CATALOG_UNAVAILABLE", "Retry when Russian voices are available.", true)
+		}
 		selected := api.CanonicalVoiceID(voice)
 		if defaulted {
 			selected = catalog.LanguageDefaults[language].ID

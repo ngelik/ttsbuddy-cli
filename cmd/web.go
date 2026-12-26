@@ -66,17 +66,20 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 	}
 	if changed("speed") {
 		req.Speed = speakSpeed
-		if api.IsRussianVoice(api.CanonicalVoiceID(req.Voice)) && req.Speed < api.RussianSpeedMin {
+		if (api.IsRussianVoice(api.CanonicalVoiceID(req.Voice)) || req.Language == "ru") && req.Speed < api.RussianSpeedMin {
 			return russianSpeedError()
 		}
 		if err := validateSpeechSpeed(req.Speed); err != nil {
 			return err
 		}
 	}
+	if config.IsRetiredRussianVoice(req.Voice, req.Language) {
+		return retiredRussianVoiceError()
+	}
 	identityLanguage := req.Language
 	switch {
-	case req.Voice != "" && req.Language != "":
-		req.Voice, req.Language, err = resolveSubmissionVoice(ctx, resolved, req.Voice, req.Language, req.Speed, false)
+	case req.Language == "ru" || (req.Voice != "" && req.Language != ""):
+		req.Voice, req.Language, err = resolveSubmissionVoice(ctx, resolved, req.Voice, req.Language, req.Speed, req.Voice == "")
 	case req.Voice != "":
 		req.Voice, err = resolveWebVoice(ctx, resolved, req.Voice)
 	case !isRecordedDemo(resolved) && isEnglishLanguage(req.Language):
