@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"net/http"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -124,5 +125,42 @@ func TestRussianSpeakRequest(t *testing.T) {
 				t.Errorf("unexpected POST count %d", posts.Load())
 			}
 		})
+	}
+}
+
+// Exercise the release gate without credentials, network requests, or synthesis.
+func TestRussianReleaseCatalog(t *testing.T) {
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("release gate requires %s", tool)
+		}
+	}
+	check := func(voices []api.Voice, want string) {
+		t.Helper()
+		data, err := json.Marshal(voices)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "-c", `source ../tests/acceptance_test.sh && deployed_catalog_count`)
+		cmd.Stdin = strings.NewReader(string(data))
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != (want != "") || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("catalog count = %q, err = %v, want %q", out, err, want)
+		}
+	}
+	for _, active := range []bool{false, true} {
+		catalog, err := api.ParseHostedCatalog(russianCatalog(t, active))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := catalog.Voices
+		if !active {
+			check(rows, "321")
+			continue
+		}
+		check(rows, "323")
+		check(rows[:322], "")
+		rows[322] = rows[321]
+		check(rows, "")
 	}
 }
