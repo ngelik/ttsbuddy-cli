@@ -31,6 +31,7 @@ type Voice struct {
 // the hosted adapter to 0.8; they are not a separate lower request bound.
 const (
 	AcceptedSpeedMin = 0.5
+	RussianSpeedMin  = 0.8
 	AcceptedSpeedMax = 1.5
 	RecommendedSpeed = 1.0
 )
@@ -272,7 +273,7 @@ func IsRetainedVoiceLanguagePair(voiceID, languageCode string) bool {
 // CanonicalRetainedLanguageCode accepts an English voice's matching regional locale.
 func CanonicalRetainedLanguageCode(voiceID, languageCode string) string {
 	voiceID = CanonicalVoiceID(voiceID)
-	languageCode = strings.ToLower(strings.TrimSpace(languageCode))
+	languageCode = config.NormalizeLanguageCode(languageCode)
 	if voice, ok := englishVoicesByID[voiceID]; ok {
 		if languageCode == "en" || languageCode == voice.LocaleCode {
 			return "en"
@@ -305,7 +306,7 @@ func CanonicalVoiceID(voiceID string) string {
 
 // IsRetainedLanguageCode validates a language against the current voice catalog.
 func IsRetainedLanguageCode(languageCode string) bool {
-	code := strings.ToLower(strings.TrimSpace(languageCode))
+	code := config.NormalizeLanguageCode(languageCode)
 	_, ok := hostedLanguageNames[code]
 	if ok || code == "en" {
 		return true
@@ -323,7 +324,7 @@ func IsRetainedLanguageCode(languageCode string) bool {
 // the catalog's actual language_code and engine values. An empty filter is
 // unconstrained; an unsupported value therefore produces an empty result.
 func FilterVoices(voices []Voice, languageCode, engine string) []Voice {
-	languageCode = normalizeFilterValue(languageCode)
+	languageCode = config.NormalizeLanguageCode(languageCode)
 	engine = normalizeFilterValue(engine)
 	filtered := make([]Voice, 0, len(voices))
 	for _, voice := range voices {
@@ -346,6 +347,9 @@ func SortVoices(voices []Voice) {
 			return left.Language < right.Language
 		}
 		if left.ID != right.ID {
+			if left.ID == "ru_m" || right.ID == "ru_m" {
+				return left.ID == "ru_m"
+			}
 			return left.ID < right.ID
 		}
 		if left.LanguageCode != right.LanguageCode {
@@ -373,7 +377,7 @@ func RecommendedVoice(voices []Voice) (Voice, bool) {
 	}
 	candidates := append([]Voice(nil), voices...)
 	SortVoices(candidates)
-	for _, preferredID := range []string{config.DefaultVoice, "voice:en-us-heart", "st_m1"} {
+	for _, preferredID := range []string{config.DefaultVoice, "voice:en-us-heart", "ru_m", "st_m1"} {
 		for _, voice := range candidates {
 			if voice.ID == preferredID {
 				return voice, true
@@ -389,6 +393,9 @@ func normalizeFilterValue(value string) string {
 
 func withVoiceCapabilities(voice Voice) Voice {
 	minSpeed := AcceptedSpeedMin
+	if IsRussianVoice(voice.ID) {
+		minSpeed = RussianSpeedMin
+	}
 	maxSpeed := AcceptedSpeedMax
 	recommendedSpeed := RecommendedSpeed
 	voice.MinSpeed = &minSpeed

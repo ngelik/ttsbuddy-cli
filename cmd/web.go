@@ -89,7 +89,7 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 		}
 	}
 	if languageExplicit {
-		reqLanguage = strings.ToLower(strings.TrimSpace(speakLanguage))
+		reqLanguage = config.NormalizeLanguageCode(speakLanguage)
 		if reqLanguage == "" || !config.IsValidLanguageCode(reqLanguage) {
 			return &exitError{code: 2, msg: fmt.Sprintf("invalid language code: %s", speakLanguage)}
 		}
@@ -106,6 +106,9 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 	}
 	if speedExplicit {
 		reqSpeed = speakSpeed
+		if api.IsRussianVoice(api.CanonicalVoiceID(reqVoice)) && reqSpeed < api.RussianSpeedMin {
+			return russianSpeedError()
+		}
 		if reqSpeed < 0.5 || reqSpeed > 1.5 {
 			return &exitError{code: 2, msg: fmt.Sprintf("speed must be between 0.5 and 1.5 (got %.2f)", reqSpeed)}
 		}

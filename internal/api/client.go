@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ngelik/ttsbuddy-cli/internal/config"
 )
 
 // Client is the HTTP client for the agent-tts API.
@@ -507,6 +509,10 @@ func (c *Client) FetchHostedCatalog(ctx context.Context, base string) (*HostedCa
 	return ParseHostedCatalog(raw)
 }
 
+const compatibleCatalogURL = "https://www.ttsbuddy.com/api/v2/voices"
+
+var errCatalogRouteMissing = errors.New("compatible voice catalog route is unavailable")
+
 func (c *Client) fetchVoiceResponse(ctx context.Context, ttsAPIBaseURL string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -518,7 +524,20 @@ func (c *Client) fetchVoiceResponse(ctx context.Context, ttsAPIBaseURL string) (
 		}
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
-	voiceURL := strings.TrimRight(ttsAPIBaseURL, "/") + "/api/v1/voices"
+	base := strings.TrimRight(ttsAPIBaseURL, "/")
+	// Only opt production into the additive catalog. Keep a custom or private
+	// candidate host isolated. Fall back only for a missing v2 route, never
+	// for a failed readiness check or an inconsistent live catalog.
+	if !CandidateAudioEnabled() && base == config.DefaultTTSAPIBaseURL {
+		data, err := c.readVoiceResponse(ctx, client, compatibleCatalogURL)
+		if !errors.Is(err, errCatalogRouteMissing) {
+			return data, err
+		}
+	}
+	return c.readVoiceResponse(ctx, client, base+"/api/v1/voices")
+}
+
+func (c *Client) readVoiceResponse(ctx context.Context, client *http.Client, voiceURL string) (json.RawMessage, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, voiceURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("creating voice request: %w", err)
@@ -531,6 +550,10 @@ func (c *Client) fetchVoiceResponse(ctx context.Context, ttsAPIBaseURL string) (
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if voiceURL == compatibleCatalogURL && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed ||
+		(resp.StatusCode == http.StatusOK && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html"))) {
+		return nil, errCatalogRouteMissing
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("voice API returned status %d", resp.StatusCode)
 	}

@@ -68,7 +68,7 @@ func init() {
 	speakCmd.Flags().StringVarP(&speakFile, "file", "f", "", "read text from file")
 	speakCmd.Flags().StringVarP(&speakVoice, "voice", "v", "", "voice ID (English default: voice:en-us-heart)")
 	speakCmd.Flags().StringVarP(&speakLanguage, "language", "l", "", "narration language code (e.g. en, fr, de, ja, ko)")
-	speakCmd.Flags().Float64VarP(&speakSpeed, "speed", "s", 0, "speed 0.5-1.5 (default: 1.2)")
+	speakCmd.Flags().Float64VarP(&speakSpeed, "speed", "s", 0, "speed 0.5-1.5 (ru_m/ru_f: 0.8-1.5, default: 1.2)")
 	speakCmd.Flags().StringVarP(&speakOutput, "output", "o", "", "output file (- for stdout)")
 	speakCmd.Flags().StringVar(&speakOutputDir, "output-dir", "", "directory for auto-named files")
 	speakCmd.Flags().StringVar(&speakTimeout, "timeout", "", "poll timeout (e.g. 30s, 2m, 10m)")
@@ -157,7 +157,7 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 		voice = submissionDefaultVoice(resolved)
 	}
 	speed := resolved.Speed
-	language := strings.ToLower(strings.TrimSpace(resolved.Language))
+	language := config.NormalizeLanguageCode(resolved.Language)
 
 	// Speed validation
 	if speed < 0.5 || speed > 1.5 {

@@ -73,8 +73,18 @@ func IsValidKey(key string) bool {
 	return validKeys[key]
 }
 
+// NormalizeLanguageCode preserves regional distinctions except for Russian,
+// whose public voices and request language use one base code.
+func NormalizeLanguageCode(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "ru-ru" || value == "ru_ru" {
+		return "ru"
+	}
+	return value
+}
+
 func IsValidLanguageCode(value string) bool {
-	value = strings.TrimSpace(value)
+	value = NormalizeLanguageCode(value)
 	if len(value) < 2 || len(value) > 8 {
 		return false
 	}
@@ -300,7 +310,7 @@ func Set(key, value string) error {
 			if !IsValidLanguageCode(value) {
 				return false, &ValidationError{Msg: fmt.Sprintf("invalid language code: %s", value)}
 			}
-			cfg.DefaultLanguage = strings.ToLower(value)
+			cfg.DefaultLanguage = NormalizeLanguageCode(value)
 		case "speed":
 			speed, parseErr := strconv.ParseFloat(value, 64)
 			if parseErr != nil {

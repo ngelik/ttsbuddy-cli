@@ -197,8 +197,23 @@ var hostedVoiceRows = func() []Voice {
 	return rows
 }()
 
+// These IDs are known to the client but advertised only by a ready live
+// catalog. Keep the offline inventory compatible with the legacy service.
+var russianVoices = map[string]Voice{
+	"ru_m": {ID: "ru_m", Name: "Алексей", Gender: "male", LanguageCode: "ru", LocaleCode: "ru", PreviewURL: "/audio/samples/ru-m.mp3"},
+	"ru_f": {ID: "ru_f", Name: "Ирина", Gender: "female", LanguageCode: "ru", LocaleCode: "ru", PreviewURL: "/audio/samples/ru-f.mp3"},
+}
+
+func IsRussianVoice(id string) bool {
+	_, ok := russianVoices[id]
+	return ok
+}
+
 var hostedVoiceByIDMap = func() map[string]Voice {
 	rows := make(map[string]Voice, len(hostedVoiceRows))
+	for id, voice := range russianVoices {
+		rows[id] = voice
+	}
 	for _, voice := range hostedVoiceRows {
 		rows[voice.ID] = voice
 	}
@@ -207,8 +222,8 @@ var hostedVoiceByIDMap = func() map[string]Voice {
 
 var hostedNamedVoiceByID = func() map[string]Voice {
 	rows := make(map[string]Voice, 123)
-	for _, voice := range hostedVoiceRows {
-		if len(voice.ID) >= 6 && voice.ID[:6] == "voice:" {
+	for _, voice := range hostedVoiceByIDMap {
+		if IsRussianVoice(voice.ID) || len(voice.ID) >= 6 && voice.ID[:6] == "voice:" {
 			rows[voice.ID] = voice
 		}
 	}
@@ -233,9 +248,9 @@ func canonicalHostedVoices() []Voice {
 // are served a negotiated legacy response at the API boundary.
 func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	var envelope struct {
-		Voices           json.RawMessage  `json:"voices"`
-		Total            *int             `json:"total_count"`
-		LanguageDefaults map[string]Voice `json:"language_defaults"`
+		Voices           json.RawMessage            `json:"voices"`
+		Total            *int                       `json:"total_count"`
+		LanguageDefaults map[string]json.RawMessage `json:"language_defaults"`
 	}
 	rows := raw
 	isEnvelope := json.Unmarshal(raw, &envelope) == nil && len(envelope.Voices) > 0
@@ -321,6 +336,17 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 			submissionIDs[currentWireID] = currentWireID
 		} else if voice.Engine != "hosted" {
 			return nil, fmt.Errorf("hosted voice catalog contains unsupported metadata")
+		} else if expected, russian := russianVoices[id]; russian {
+			var sampleRate int
+			if wireID != id || voice.LanguageCode != "ru" || voice.LocaleCode != "ru" ||
+				voice.Name != expected.Name || voice.Gender != expected.Gender ||
+				voice.PreviewURL != expected.PreviewURL || !voice.IsPremium ||
+				len(supported) != 1 || supported[0] != "ru" ||
+				json.Unmarshal(row["sample_rate"], &sampleRate) != nil || sampleRate != 24000 {
+				return nil, fmt.Errorf("hosted Russian voice has invalid metadata")
+			}
+			// The two Russian speakers coexist with the existing style choices.
+			family = "style"
 		} else if expected, named := hostedNamedVoiceByID[id]; named {
 			if voice.LanguageCode != expected.LanguageCode || voice.LocaleCode != expected.LocaleCode {
 				return nil, fmt.Errorf("named voice has an invalid language or locale pair")
@@ -343,7 +369,11 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 		return nil, fmt.Errorf("hosted English catalog is incomplete")
 	}
 	defaults := make(map[string]Voice, len(envelope.LanguageDefaults))
-	for language, candidate := range envelope.LanguageDefaults {
+	for language, rawDefault := range envelope.LanguageDefaults {
+		var candidate Voice
+		if json.Unmarshal(rawDefault, &candidate.ID) != nil && json.Unmarshal(rawDefault, &candidate) != nil {
+			return nil, fmt.Errorf("hosted voice catalog has an invalid language default")
+		}
 		language = strings.ToLower(strings.TrimSpace(language))
 		id := canonicalCatalogVoiceID(candidate.ID, english.wireToPublic)
 		if id == "" || !seen[id+":"+language] {
@@ -352,6 +382,11 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 		candidate.ID = id
 		candidate.LanguageCode = language
 		defaults[language] = candidate
+	}
+	if seen["ru_m:ru"] || seen["ru_f:ru"] {
+		if !seen["ru_m:ru"] || !seen["ru_f:ru"] || defaults["ru"].ID != "ru_m" {
+			return nil, fmt.Errorf("hosted Russian voice catalog is incomplete")
+		}
 	}
 	if len(defaults) == 0 {
 		defaults = nil

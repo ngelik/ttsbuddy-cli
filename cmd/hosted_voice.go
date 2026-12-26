@@ -47,7 +47,12 @@ func englishModeForSubmission(ctx context.Context, settings *config.ResolvedConf
 	return mode, nil
 }
 
+func russianSpeedError() error {
+	return &exitError{code: 2, msg: "speed for ru_m and ru_f must be between 0.8 and 1.5"}
+}
+
 func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig, voice, language string, speed float64, defaulted bool) (string, string, error) {
+	language = config.NormalizeLanguageCode(language)
 	if !isRecordedDemo(settings) {
 		catalog, err := liveCatalog(ctx, settings.TTSAPIBaseURL)
 		if err != nil {
@@ -69,6 +74,13 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 				return "", "", unavailableVoiceError()
 			}
 			return rawID, "en", nil
+		}
+		selected := api.CanonicalVoiceID(voice)
+		if defaulted {
+			selected = catalog.LanguageDefaults[language].ID
+		}
+		if api.IsRussianVoice(selected) && speed != 0 && (speed < api.RussianSpeedMin || speed > api.AcceptedSpeedMax) {
+			return "", "", russianSpeedError()
 		}
 		if defaulted {
 			// The omission is part of request identity. A replay after a routing change
