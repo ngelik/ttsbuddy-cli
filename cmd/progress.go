@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"strings"
@@ -9,49 +10,35 @@ import (
 	"github.com/ngelik/ttsbuddy-cli/internal/api"
 )
 
+var progressLabels = map[string]string{"queued": "Queued", "finalizing": "Finalizing audio"}
+
 func renderProgress(resp *api.TTSResponse, elapsed time.Duration) string {
+	label := "Processing"
 	if resp != nil && resp.Progress != nil {
-		phase := strings.ToLower(strings.TrimSpace(resp.Progress.Phase))
-		label := "Processing audio"
-		switch phase {
-		case "queued":
-			label = "Queued"
-		case "finalizing":
-			label = "Finalizing audio"
+		p := resp.Progress
+		if p.Percent != nil {
+			label = fmt.Sprintf("Processing %d%%", *p.Percent)
+		} else {
+			label = cmp.Or(progressLabels[strings.ToLower(strings.TrimSpace(p.Phase))], "Processing audio")
 		}
-		if resp.Progress.Percent != nil {
-			return fmt.Sprintf("Processing %d%%... (%s)", *resp.Progress.Percent, elapsed.Round(time.Second))
-		}
-		if phase == "queued" {
-			return fmt.Sprintf("Queued... (%s)", elapsed.Round(time.Second))
-		}
-		return fmt.Sprintf("%s... (%s)", label, elapsed.Round(time.Second))
 	}
-	return fmt.Sprintf("Processing... (%s)", elapsed.Round(time.Second))
+	return fmt.Sprintf("%s... (%s)", label, elapsed.Round(time.Second))
 }
 
 func renderTranslationMeta(resp *api.TTSResponse) {
-	if flagJSON || flagQuiet || resp == nil || resp.Meta == nil || resp.Meta.Source != "webpage" {
+	if resp == nil || resp.Meta == nil {
 		return
 	}
-	if resp.Meta.Translated != nil && *resp.Meta.Translated {
-		source := resp.Meta.SourceLanguage
-		if source == "" {
-			source = "source"
-		}
-		target := resp.Meta.TargetLanguage
-		if target == "" {
-			target = "target"
-		}
-		stderrMsg("Translated %s -> %s\n", source, target)
+	m := resp.Meta
+	if m.Source != "webpage" || m.Translated == nil {
 		return
 	}
-	if resp.Meta.Translated != nil && !*resp.Meta.Translated {
-		stderrMsg("No translation needed")
-		if resp.Meta.TargetLanguage != "" {
-			stderrMsg(" (%s)", resp.Meta.TargetLanguage)
-		}
-		stderrMsg("\n")
+	if *m.Translated {
+		stderrMsg("Translated %s -> %s\n", cmp.Or(m.SourceLanguage, "source"), cmp.Or(m.TargetLanguage, "target"))
+	} else if m.TargetLanguage != "" {
+		stderrMsg("No translation needed (%s)\n", m.TargetLanguage)
+	} else {
+		stderrMsg("No translation needed\n")
 	}
 }
 
@@ -73,38 +60,39 @@ func renderCompletionSummary(resp *api.TTSResponse, downloadedBytes int64) {
 	}
 }
 
-func speechLengthSeconds(resp *api.TTSResponse) (float64, bool) {
-	if resp.Stats != nil && resp.Stats.SpeechLengthSeconds != nil {
-		return *resp.Stats.SpeechLengthSeconds, true
+func speechDuration(resp *api.TTSResponse) (*float64, string) {
+	if resp != nil {
+		if stats := resp.Stats; stats != nil && stats.SpeechLengthSeconds != nil {
+			return stats.SpeechLengthSeconds, stats.DurationSource
+		}
+		if audio := resp.Audio; audio != nil && audio.DurationSeconds != nil {
+			return audio.DurationSeconds, audio.DurationSource
+		}
 	}
-	if resp.Audio != nil && resp.Audio.DurationSeconds != nil {
-		return *resp.Audio.DurationSeconds, true
+	return nil, ""
+}
+
+func speechLengthSeconds(resp *api.TTSResponse) (float64, bool) {
+	if seconds, _ := speechDuration(resp); seconds != nil {
+		return *seconds, true
 	}
 	return 0, false
 }
 
 func durationSource(resp *api.TTSResponse) string {
-	if resp == nil {
-		return "unknown"
-	}
-	if resp.Stats != nil && resp.Stats.SpeechLengthSeconds != nil {
-		return normalizeMetadataSource(resp.Stats.DurationSource)
-	}
-	if resp.Audio != nil && resp.Audio.DurationSeconds != nil {
-		return normalizeMetadataSource(resp.Audio.DurationSource)
-	}
-	return "unknown"
+	_, source := speechDuration(resp)
+	return normalizeMetadataSource(source)
 }
 
 func mp3SizeBytes(resp *api.TTSResponse, downloadedBytes int64) (int64, bool) {
 	if downloadedBytes > 0 {
 		return downloadedBytes, true
 	}
-	if resp.Stats != nil && resp.Stats.FileSizeBytes != nil && *resp.Stats.FileSizeBytes > 0 {
-		return *resp.Stats.FileSizeBytes, true
+	if s := resp.Stats; s != nil && s.FileSizeBytes != nil && *s.FileSizeBytes > 0 {
+		return *s.FileSizeBytes, true
 	}
-	if resp.Audio != nil && resp.Audio.FileSizeBytes != nil && *resp.Audio.FileSizeBytes > 0 {
-		return *resp.Audio.FileSizeBytes, true
+	if a := resp.Audio; a != nil && a.FileSizeBytes != nil && *a.FileSizeBytes > 0 {
+		return *a.FileSizeBytes, true
 	}
 	return 0, false
 }
@@ -113,60 +101,51 @@ func fileSizeSource(resp *api.TTSResponse, downloadedBytes int64) string {
 	if downloadedBytes > 0 {
 		return "local"
 	}
-	if resp != nil && resp.Stats != nil && resp.Stats.FileSizeBytes != nil {
-		return normalizeMetadataSource(resp.Stats.FileSizeSource)
-	}
-	if resp != nil && resp.Audio != nil && resp.Audio.FileSizeBytes != nil {
-		return normalizeMetadataSource(resp.Audio.FileSizeSource)
+	if resp != nil {
+		if s := resp.Stats; s != nil && s.FileSizeBytes != nil {
+			return normalizeMetadataSource(s.FileSizeSource)
+		}
+		if a := resp.Audio; a != nil && a.FileSizeBytes != nil {
+			return normalizeMetadataSource(a.FileSizeSource)
+		}
 	}
 	return "unknown"
 }
 
+var metadataSuffix = map[string]string{
+	"estimated":      " (estimated)",
+	"provider":       " (provider-reported)",
+	"content_length": " (content length)",
+	"local":          " (downloaded)",
+}
+
 func normalizeMetadataSource(source string) string {
-	switch source {
-	case "provider", "estimated", "content_length", "local":
-		return source
-	default:
+	if metadataSuffix[source] == "" {
 		return "unknown"
 	}
+	return source
 }
 
 func metadataSourceSuffix(source string) string {
-	switch source {
-	case "estimated":
-		return " (estimated)"
-	case "provider":
-		return " (provider-reported)"
-	case "content_length":
-		return " (content length)"
-	case "local":
-		return " (downloaded)"
-	default:
-		return " (source unknown)"
-	}
+	return cmp.Or(metadataSuffix[source], " (source unknown)")
 }
 
 func generationCharsPerSecond(resp *api.TTSResponse) (float64, bool) {
-	if resp.Stats != nil && resp.Stats.GenerationCharsPerSecond != nil &&
-		*resp.Stats.GenerationCharsPerSecond > 0 {
-		return *resp.Stats.GenerationCharsPerSecond, true
+	if s := resp.Stats; s != nil && s.GenerationCharsPerSecond != nil && *s.GenerationCharsPerSecond > 0 {
+		return *s.GenerationCharsPerSecond, true
 	}
 	return 0, false
 }
 
 func formatDuration(seconds float64) string {
-	total := int(math.Round(seconds))
-	if total < 60 {
-		return fmt.Sprintf("%ds", total)
+	n := int(math.Round(seconds))
+	if n < 60 {
+		return fmt.Sprintf("%ds", n)
 	}
-	minutes := total / 60
-	remaining := total % 60
-	if minutes < 60 {
-		return fmt.Sprintf("%dm%ds", minutes, remaining)
+	if n < 3600 {
+		return fmt.Sprintf("%dm%ds", n/60, n%60)
 	}
-	hours := minutes / 60
-	minutes = minutes % 60
-	return fmt.Sprintf("%dh%dm%ds", hours, minutes, remaining)
+	return fmt.Sprintf("%dh%dm%ds", n/3600, n/60%60, n%60)
 }
 
 func formatBytes(bytes int64) string {

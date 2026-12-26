@@ -21,57 +21,48 @@ See each sub-command's help for details on how to use the generated script.`,
 	},
 }
 
-var completionBashCmd = &cobra.Command{
-	Use:                   "bash",
-	Short:                 "Generate the autocompletion script for bash",
-	Long:                  completionLong("bash", "Generate the autocompletion script for the bash shell."),
-	Args:                  noArgs,
-	DisableFlagsInUseLine: true,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return cmd.Root().GenBashCompletionV2(os.Stdout, !completionNoDesc)
-	},
-}
+var (
+	completionBashCmd       = shellCompletion("bash")
+	completionZshCmd        = shellCompletion("zsh")
+	completionFishCmd       = shellCompletion("fish")
+	completionPowerShellCmd = shellCompletion("powershell")
+)
 
-var completionZshCmd = &cobra.Command{
-	Use:   "zsh",
-	Short: "Generate the autocompletion script for zsh",
-	Long:  completionLong("zsh", "Generate the autocompletion script for the zsh shell."),
-	Args:  noArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if completionNoDesc {
-			return cmd.Root().GenZshCompletionNoDesc(os.Stdout)
-		}
-		return cmd.Root().GenZshCompletion(os.Stdout)
-	},
-}
-
-var completionFishCmd = &cobra.Command{
-	Use:   "fish",
-	Short: "Generate the autocompletion script for fish",
-	Long:  completionLong("fish", "Generate the autocompletion script for the fish shell."),
-	Args:  noArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return cmd.Root().GenFishCompletion(os.Stdout, !completionNoDesc)
-	},
-}
-
-var completionPowerShellCmd = &cobra.Command{
-	Use:   "powershell",
-	Short: "Generate the autocompletion script for powershell",
-	Long:  completionLong("powershell", "Generate the autocompletion script for powershell."),
-	Args:  noArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if completionNoDesc {
-			return cmd.Root().GenPowerShellCompletion(os.Stdout)
-		}
-		return cmd.Root().GenPowerShellCompletionWithDesc(os.Stdout)
-	},
+func shellCompletion(shell string) *cobra.Command {
+	short := "Generate the autocompletion script for "
+	intro := short + "the " + shell + " shell."
+	if shell == "powershell" {
+		intro = short + shell + "."
+	}
+	c := &cobra.Command{
+		Use: shell, Short: short + shell, Long: completionLong(shell, intro),
+		Args: noArgs, DisableFlagsInUseLine: shell == "bash",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			root := cmd.Root()
+			switch shell {
+			case "bash":
+				return root.GenBashCompletionV2(os.Stdout, !completionNoDesc)
+			case "fish":
+				return root.GenFishCompletion(os.Stdout, !completionNoDesc)
+			case "zsh":
+				if completionNoDesc {
+					return root.GenZshCompletionNoDesc(os.Stdout)
+				}
+				return root.GenZshCompletion(os.Stdout)
+			case "powershell":
+				if completionNoDesc {
+					return root.GenPowerShellCompletion(os.Stdout)
+				}
+				return root.GenPowerShellCompletionWithDesc(os.Stdout)
+			}
+			return fmt.Errorf("unknown completion shell %q", shell)
+		},
+	}
+	c.Flags().BoolVar(&completionNoDesc, "no-descriptions", false, "disable completion descriptions")
+	return c
 }
 
 func init() {
-	for _, cmd := range []*cobra.Command{completionBashCmd, completionZshCmd, completionFishCmd, completionPowerShellCmd} {
-		cmd.Flags().BoolVar(&completionNoDesc, "no-descriptions", false, "disable completion descriptions")
-	}
 	completionCmd.AddCommand(completionBashCmd, completionZshCmd, completionFishCmd, completionPowerShellCmd)
 	rootCmd.AddCommand(completionCmd)
 }

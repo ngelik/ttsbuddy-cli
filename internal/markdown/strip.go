@@ -3,50 +3,40 @@ package markdown
 import (
 	"regexp"
 	"strings"
+	"sync"
 )
 
-var (
-	reHTML           = regexp.MustCompile(`</?[a-zA-Z][^>]*>`)
-	reImage          = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)`)
-	reLink           = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
-	reBareURL        = regexp.MustCompile(`(?i)\bhttps?://\S+`)
-	reHeading        = regexp.MustCompile(`(?m)^#{1,6}\s+`)
-	reBold3Star  = regexp.MustCompile(`\*{3}(.+?)\*{3}`)
-	reBold2Star  = regexp.MustCompile(`\*{2}(.+?)\*{2}`)
-	reItalicStar = regexp.MustCompile(`\*(.+?)\*`)
-	// Underscore emphasis requires word boundaries to avoid mangling
-	// identifiers like snake_case or file_name_here.
-	reBold3Under  = regexp.MustCompile(`(?:^|\s)_{3}(.+?)_{3}(?:\s|$)`)
-	reBold2Under  = regexp.MustCompile(`(?:^|\s)_{2}(.+?)_{2}(?:\s|$)`)
-	reItalicUnder = regexp.MustCompile(`(?:^|\s)_([^_]+?)_(?:\s|$)`)
-	reInlineCode     = regexp.MustCompile("`([^`]+)`")
-	reCodeFence      = regexp.MustCompile("(?s)```[\\s\\S]*?```")
-	reStandaloneBullet = regexp.MustCompile(`(?m)^[•\-\*]\s*$`)
-	reTripleNewline  = regexp.MustCompile(`\n{3,}`)
-)
+type rule struct {
+	pattern     *regexp.Regexp
+	replacement string
+}
 
-// Strip removes markdown syntax from text, preserving link text for narration.
-// Designed for TTS preprocessing — differs from server-side basicMarkdownToText()
-// which drops both link text and URL.
+// Compile only for Markdown inputs. Block rules run before inline syntax.
+var rules = sync.OnceValue(func() []rule {
+	compile := regexp.MustCompile
+	return []rule{
+		{compile("(?s)```[\\s\\S]*?```"), ""},
+		{compile(`</?[a-zA-Z][^>]*>`), ""},
+		{compile(`!\[[^\]]*\]\([^)]+\)`), ""},
+		{compile(`\[([^\]]+)\]\([^)]+\)`), "$1"},
+		{compile(`(?i)\bhttps?://\S+`), ""},
+		{compile(`(?m)^#{1,6}\s+`), ""},
+		{compile(`\*{3}(.+?)\*{3}`), "$1"},
+		{compile(`\*{2}(.+?)\*{2}`), "$1"},
+		{compile(`\*(.+?)\*`), "$1"},
+		{compile(`(?:^|\s)_{3}(.+?)_{3}(?:\s|$)`), " $1 "},
+		{compile(`(?:^|\s)_{2}(.+?)_{2}(?:\s|$)`), " $1 "},
+		{compile(`(?:^|\s)_([^_]+?)_(?:\s|$)`), " $1 "},
+		{compile("`([^`]+)`"), "$1"},
+		{compile(`(?m)^[•\-\*]\s*$`), ""},
+		{compile(`\n{3,}`), "\n\n"},
+	}
+})
+
+// Strip reduces Markdown to text suitable for narration.
 func Strip(input string) string {
-	s := input
-
-	// Order matters: remove complex structures first, then inline markers.
-	s = reCodeFence.ReplaceAllString(s, "")       // Code fences before inline code
-	s = reHTML.ReplaceAllString(s, "")             // HTML tags
-	s = reImage.ReplaceAllString(s, "")            // Images (before links)
-	s = reLink.ReplaceAllString(s, "$1")           // Links: keep text, drop URL
-	s = reBareURL.ReplaceAllString(s, "")          // Bare URLs
-	s = reHeading.ReplaceAllString(s, "")          // Heading markers
-	s = reBold3Star.ReplaceAllString(s, "$1")       // ***bold italic***
-	s = reBold2Star.ReplaceAllString(s, "$1")       // **bold**
-	s = reItalicStar.ReplaceAllString(s, "$1")      // *italic*
-	s = reBold3Under.ReplaceAllString(s, " $1 ")     // ___bold italic___
-	s = reBold2Under.ReplaceAllString(s, " $1 ")     // __bold__
-	s = reItalicUnder.ReplaceAllString(s, " $1 ")    // _italic_
-	s = reInlineCode.ReplaceAllString(s, "$1")     // Inline code backticks
-	s = reStandaloneBullet.ReplaceAllString(s, "") // Standalone bullet markers
-	s = reTripleNewline.ReplaceAllString(s, "\n\n") // Collapse excessive newlines
-
-	return strings.TrimSpace(s)
+	for _, rule := range rules() {
+		input = rule.pattern.ReplaceAllString(input, rule.replacement)
+	}
+	return strings.TrimSpace(input)
 }

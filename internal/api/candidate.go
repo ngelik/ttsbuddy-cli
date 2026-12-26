@@ -37,25 +37,29 @@ func validOrigin(origin string) bool {
 	if err != nil || origin != "https://"+u.Host || !candidateHost.MatchString(u.Hostname()) || strings.Contains(u.Host, "..") {
 		return false
 	}
-	switch u.Hostname() {
-	case "hndrrtessqblbnkimjdw.supabase.co", "ttsbuddy.com", "www.ttsbuddy.com", "api.ttsbuddy.com", "clerk.ttsbuddy.com", "tts.ttsbuddy.com", "tts.api.prod.ttsbuddy.website":
-		return false
-	}
-	return true
+	return !oneOf(u.Hostname(), "hndrrtessqblbnkimjdw.supabase.co", "ttsbuddy.com", "www.ttsbuddy.com",
+		"api.ttsbuddy.com", "clerk.ttsbuddy.com", "tts.ttsbuddy.com", "tts.api.prod.ttsbuddy.website")
 }
 
 // CandidateAudioReady reports support only with an explicitly pinned origin.
 func CandidateAudioReady() bool { return validOrigin(os.Getenv(candidateEnv)) }
 
-// ValidateCandidateAudio requires the exact task path and one canonical ticket.
-// Never include a bearer URL or a parsing error in a displayed error.
-func ValidateCandidateAudio(raw, job string) error {
+// The bearer URL must bind one ticket to exactly one task. Never echo the URL.
+func candidateAudioTask(raw string) string {
 	origin := os.Getenv(candidateEnv)
-	if !validOrigin(origin) || !strings.HasPrefix(raw, origin) {
-		return errCandidate
+	path, ok := strings.CutPrefix(raw, origin)
+	if !ok || !validOrigin(origin) {
+		return ""
 	}
-	parts := candidatePath.FindStringSubmatch(raw[len(origin):])
-	if parts == nil || !candidateTask.MatchString(parts[2]) || parts[2] != job {
+	match := candidatePath.FindStringSubmatch(path)
+	if match == nil || !candidateTask.MatchString(match[2]) {
+		return ""
+	}
+	return match[2]
+}
+
+func ValidateCandidateAudio(raw, job string) error {
+	if job == "" || candidateAudioTask(raw) != job {
 		return errCandidate
 	}
 	return nil
@@ -74,83 +78,81 @@ func publicToken(value string) string {
 	return value
 }
 
-// Explicitly project public fields. Bearer links, provider identifiers and
-// free-form diagnostics must stay out of the isolated qualification output.
-func candidateMetadata(result *TTSResponse) *TTSResponse {
-	safe := &TTSResponse{Success: result.Success, Status: result.Status, JobID: result.JobID, RetryAfterSeconds: result.RetryAfterSeconds}
-	if result.Audio != nil {
-		a := *result.Audio
+func filterTokens(fields ...*string) {
+	for _, field := range fields {
+		*field = publicToken(*field)
+	}
+}
+
+// Only public fields may survive. In particular, never emit diagnostics or links.
+func candidateMetadata(r *TTSResponse) *TTSResponse {
+	out := &TTSResponse{Success: r.Success, Status: r.Status, JobID: r.JobID, RetryAfterSeconds: r.RetryAfterSeconds}
+	if r.Audio != nil {
+		a := *r.Audio
 		a.RenderLanguage, a.EffectiveEngine, a.NativeVoice, a.ModelRevision = "", "", "", ""
-		a.Format, a.Voice, a.ExpiresAt = publicToken(a.Format), publicToken(a.Voice), publicToken(a.ExpiresAt)
-		a.DurationSource, a.FileSizeSource = publicToken(a.DurationSource), publicToken(a.FileSizeSource)
-		safe.Audio = &a
+		filterTokens(&a.Format, &a.Voice, &a.ExpiresAt, &a.DurationSource, &a.FileSizeSource)
+		out.Audio = &a
 	}
-	if result.Billing != nil {
-		b := *result.Billing
+	if r.Billing != nil {
+		b := *r.Billing
 		b.Mode = publicToken(b.Mode)
-		safe.Billing = &b
+		out.Billing = &b
 	}
-	if result.Stats != nil {
-		s := *result.Stats
-		s.DurationSource, s.FileSizeSource = publicToken(s.DurationSource), publicToken(s.FileSizeSource)
-		safe.Stats = &s
+	if r.Stats != nil {
+		s := *r.Stats
+		filterTokens(&s.DurationSource, &s.FileSizeSource)
+		out.Stats = &s
 	}
-	if m := result.Meta; m != nil {
-		safe.Meta = &Meta{RequestID: publicToken(m.RequestID), APIVersion: publicToken(m.APIVersion), ProcessingTimeMs: m.ProcessingTimeMs, Source: publicToken(m.Source), SourceLanguage: publicToken(m.SourceLanguage), TargetLanguage: publicToken(m.TargetLanguage), Translated: m.Translated}
+
+	if r.Meta != nil {
+		m := *r.Meta
+		m.SourceURL = ""
+		filterTokens(&m.RequestID, &m.APIVersion, &m.Source, &m.SourceLanguage, &m.TargetLanguage)
+		out.Meta = &m
 	}
-	if p := result.Progress; p != nil {
-		safe.Progress = &Progress{Phase: publicToken(p.Phase), Percent: p.Percent}
+	if p := r.Progress; p != nil {
+		out.Progress = &Progress{Phase: publicToken(p.Phase), Percent: p.Percent}
 	}
-	return safe
+	return out
 }
 
 func taskResponse(resp *http.Response, requested, submitted string, metadataOnly bool) (*TTSResponse, int, error) {
-	result, status, err := parseJobResponse(resp, requested)
+	r, status, err := parseJobResponse(resp, requested)
 	if !CandidateAudioEnabled() {
-		return result, status, err
+		return r, status, err
 	}
-	// A ticket from an old or misconfigured endpoint is a protocol error.
-	// Stop status --watch immediately instead of consuming a ticket per poll.
-	if err != nil {
-		if errors.Is(err, ErrJobIdentity) || status == 200 || status == 202 {
-			return nil, status, ErrJobIdentity
-		}
+
+	accepted := oneOf(status, 200, 202)
+	if !accepted && err != nil && !errors.Is(err, ErrJobIdentity) {
 		return nil, status, errCandidate
 	}
-	if (status != 200 && status != 202) || !candidateTask.MatchString(result.JobID) || submitted == result.JobID {
+	if !accepted || err != nil || !candidateTask.MatchString(r.JobID) || submitted == r.JobID {
 		return nil, status, ErrJobIdentity
 	}
-	expectedStatus := os.Getenv(candidateEnv) + "/v1/agent-tts?id=" + result.JobID
-	if (result.StatusURL != "" || result.Status == "processing") && result.StatusURL != expectedStatus {
+	// Require the pinned status URL for processing and allow a ticket only for full completion.
+	expected := os.Getenv(candidateEnv) + "/v1/agent-tts?id=" + r.JobID
+	processing := r.Status == "processing"
+	complete := r.Status == "completed" && status == 200
+	failed := oneOf(r.Status, "failed", "expired")
+	ticket := complete && !metadataOnly
+	if (processing || r.StatusURL != "") && r.StatusURL != expected ||
+		!failed && (!r.Success || !processing && !complete) {
 		return nil, status, ErrJobIdentity
 	}
-	if (metadataOnly || result.Status != "completed") && result.AudioURL != "" {
+	if ticket && ValidateCandidateAudio(r.AudioURL, r.JobID) != nil || !ticket && r.AudioURL != "" {
 		return nil, status, ErrJobIdentity
 	}
-	safe := candidateMetadata(result)
-	if result.Status == "failed" || result.Status == "expired" {
-		safe.Success = false
-		return safe, status, nil
-	}
-	if !result.Success || (result.Status != "processing" && result.Status != "completed") ||
-		(result.Status == "completed" && status != 200) {
-		return nil, status, ErrJobIdentity
-	}
-	if !metadataOnly && result.Status == "completed" {
-		if err := ValidateCandidateAudio(result.AudioURL, result.JobID); err != nil {
-			return nil, status, ErrJobIdentity
-		}
-		safe.AudioURL = result.AudioURL
+	safe := candidateMetadata(r)
+	safe.Success = !failed
+	if ticket {
+		safe.AudioURL = r.AudioURL
 	}
 	return safe, status, nil
 }
 
-// Redeem once. Isolate the transport from bearer credentials and persistent
-// connections. Verify the bounded response before publishing a single byte.
+// Redeem once, checking the entire body before exposing any bytes.
 func openCandidateAudio(ctx context.Context, raw string, transport http.RoundTripper) (*http.Response, error) {
-	origin := os.Getenv(candidateEnv)
-	match := candidatePath.FindStringSubmatch(strings.TrimPrefix(raw, origin))
-	if match == nil || ValidateCandidateAudio(raw, match[2]) != nil {
+	if candidateAudioTask(raw) == "" {
 		return nil, errCandidate
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
@@ -163,17 +165,19 @@ func openCandidateAudio(ctx context.Context, raw string, transport http.RoundTri
 	if err != nil {
 		return nil, errCandidateAudio
 	}
-	defer func() { _ = resp.Body.Close() }()
-	mimeType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || resp.StatusCode != 200 || len(resp.Header.Values("Content-Type")) != 1 || (mimeType != "audio/mpeg" && mimeType != "audio/mp3") ||
-		resp.ContentLength <= 0 || resp.ContentLength > candidateMaxBytes || len(resp.TransferEncoding) > 0 ||
-		resp.Header.Get("Content-Encoding") != "" || resp.Header.Get("Content-Range") != "" ||
-		len(resp.Header.Values("X-Tts-Audio-Sha256")) != 1 {
+	defer closeBody(resp.Body)
+	h, n := resp.Header, resp.ContentLength
+	mimeType, _, err := mime.ParseMediaType(h.Get("Content-Type"))
+	const digest = "X-Tts-Audio-Sha256"
+	if err != nil || resp.StatusCode != 200 || len(h.Values("Content-Type")) != 1 ||
+		!oneOf(mimeType, "audio/mpeg", "audio/mp3") || n <= 0 || n > candidateMaxBytes ||
+		len(resp.TransferEncoding) > 0 || h.Get("Content-Encoding") != "" || h.Get("Content-Range") != "" ||
+		len(h.Values(digest)) != 1 {
 		return nil, errCandidateAudio
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, resp.ContentLength+1))
+	data, err := readBounded(resp.Body, n)
 	sum := sha256.Sum256(data)
-	if err != nil || int64(len(data)) != resp.ContentLength || !looksLikeMP3(data) || hex.EncodeToString(sum[:]) != resp.Header.Get("X-Tts-Audio-Sha256") {
+	if err != nil || int64(len(data)) != n || !looksLikeMP3(data) || hex.EncodeToString(sum[:]) != h.Get(digest) {
 		return nil, errCandidateAudio
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(data))

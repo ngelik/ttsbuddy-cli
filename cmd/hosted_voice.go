@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/ngelik/ttsbuddy-cli/internal/api"
@@ -38,129 +39,118 @@ func catalogPublicVoiceID(catalog *api.HostedCatalog, selected string) string {
 
 func englishModeForSubmission(ctx context.Context, settings *config.ResolvedConfig) (api.EnglishMode, error) {
 	mode, err := liveEnglishMode(ctx, settings.TTSAPIBaseURL)
-	if err != nil {
-		return "", structuredExitError(1, "could not verify the deployed English voice catalog", "CLI_ERROR", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all before submitting.", true, 0)
-	}
-	if mode == api.EnglishPaused {
-		return "", structuredExitError(1, "English synthesis is temporarily paused", "CLI_ERROR", "ENGLISH_PAUSED", "Retry when English synthesis is available.", true, 0)
+	if err := checkVoiceCatalog(mode, err, true); err != nil {
+		return "", err
 	}
 	return mode, nil
 }
 
-func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig, voice, language string, speed float64, defaulted bool) (string, string, error) {
-	if !isRecordedDemo(settings) {
-		catalog, err := liveCatalog(ctx, settings.TTSAPIBaseURL)
-		if err != nil {
-			if isEnglishLanguage(language) {
-				return "", "", structuredExitError(1, "could not verify the deployed English voice catalog", "CLI_ERROR", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all before submitting.", true, 0)
-			}
-			return "", "", catalogDefaultsError()
+func checkVoiceCatalog(mode api.EnglishMode, err error, english bool) error {
+	if err != nil {
+		if !english {
+			return catalogDefaultsError()
 		}
-		if isEnglishLanguage(language) {
-			if catalog.English == api.EnglishPaused {
-				return "", "", structuredExitError(1, "English synthesis is temporarily paused", "CLI_ERROR", "ENGLISH_PAUSED", "Retry when English synthesis is available.", true, 0)
-			}
-			if catalog.English != api.EnglishNamed {
-				return "", "", unavailableVoiceError()
-			}
-			publicID := catalogPublicVoiceID(catalog, voice)
-			rawID := catalog.SubmissionVoiceID(publicID)
-			if rawID == "" || publicID == "" || !catalogContainsPair(catalog, publicID, language) {
-				return "", "", unavailableVoiceError()
-			}
-			return rawID, "en", nil
-		}
-		if defaulted {
-			// The omission is part of request identity. A replay after a routing change
-			// must submit the original intent, but only while the live policy still
-			// advertises a voice for this language or requested locale.
-			if !catalogContainsLanguage(catalog, language) {
-				return "", "", unavailableVoiceError()
-			}
-			return "", language, nil
-		}
-		publicID := catalogPublicVoiceID(catalog, voice)
-		rawID := catalog.SubmissionVoiceID(publicID)
-		if rawID == "" || publicID == "" || !catalogContainsPair(catalog, publicID, language) {
-			return "", "", unavailableVoiceError()
-		}
-		language = api.CanonicalRetainedLanguageCode(publicID, language)
-		return rawID, language, nil
+		return cliError(1, "could not verify the deployed English voice catalog",
+			"CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all before submitting.", true)
 	}
-	language = api.CanonicalRetainedLanguageCode(voice, language)
-	if !validSubmissionVoice(settings, voice, language, speed) {
+	if english && mode == api.EnglishPaused {
+		return cliError(1, "English synthesis is temporarily paused",
+			"ENGLISH_PAUSED", "Retry when English synthesis is available.", true)
+	}
+	return nil
+}
+
+func submissionCatalog(ctx context.Context, settings *config.ResolvedConfig, english bool) (*api.HostedCatalog, error) {
+	catalog, err := liveCatalog(ctx, settings.TTSAPIBaseURL)
+	var mode api.EnglishMode
+	if catalog != nil {
+		mode = catalog.English
+	}
+	return catalog, checkVoiceCatalog(mode, err, english)
+}
+
+func russianSpeedError() error {
+	return &exitError{code: 2, msg: "speed for ru_m and ru_f must be between 0.8 and 1.5"}
+}
+
+func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig, voice, language string,
+	speed float64, defaulted bool) (string, string, error) {
+	language = config.NormalizeLanguageCode(language)
+	if isRecordedDemo(settings) {
+		language = api.CanonicalRetainedLanguageCode(voice, language)
+		if validSubmissionVoice(settings, voice, language, speed) {
+			return voice, language, nil
+		}
 		return "", "", unavailableVoiceError()
 	}
-	return voice, language, nil
+	english := isEnglishLanguage(language)
+	catalog, err := submissionCatalog(ctx, settings, english)
+	if err != nil {
+		return "", "", err
+	}
+	if english {
+		if catalog.English != api.EnglishNamed {
+			return "", "", unavailableVoiceError()
+		}
+	} else {
+		selected := api.CanonicalVoiceID(voice)
+		if defaulted {
+			selected = catalog.LanguageDefaults[language].ID
+		}
+		if api.IsRussianVoice(selected) && speed != 0 && (speed < api.RussianSpeedMin || speed > api.AcceptedSpeedMax) {
+			return "", "", russianSpeedError()
+		}
+		// Omission is part of the original request identity on replay.
+		if defaulted {
+			if catalogContainsLanguage(catalog, language) {
+				return "", language, nil
+			}
+			return "", "", unavailableVoiceError()
+		}
+	}
+	id := catalogPublicVoiceID(catalog, voice)
+	wire := catalog.SubmissionVoiceID(id)
+	if wire == "" || !catalogContainsPair(catalog, id, language) {
+		return "", "", unavailableVoiceError()
+	}
+	if english {
+		return wire, "en", nil
+	}
+	return wire, api.CanonicalRetainedLanguageCode(id, language), nil
 }
 
 func resolveWebVoice(ctx context.Context, settings *config.ResolvedConfig, voice string) (string, error) {
-	catalog, err := liveCatalog(ctx, settings.TTSAPIBaseURL)
+	catalog, err := submissionCatalog(ctx, settings, api.IsEnglishVoice(voice))
 	if err != nil {
-		if api.IsEnglishVoice(voice) {
-			return "", structuredExitError(1, "could not verify the deployed English voice catalog", "CLI_ERROR", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all before submitting.", true, 0)
-		}
-		return "", catalogDefaultsError()
+		return "", err
 	}
-	if catalog.English == api.EnglishPaused && api.IsEnglishVoice(voice) {
-		return "", structuredExitError(1, "English synthesis is temporarily paused", "CLI_ERROR", "ENGLISH_PAUSED", "Retry when English synthesis is available.", true, 0)
-	}
-	publicID := catalogPublicVoiceID(catalog, voice)
-	if publicID == "" {
+	id := catalogPublicVoiceID(catalog, voice)
+	wire := catalog.SubmissionVoiceID(id)
+	if wire == "" || (api.IsEnglishVoice(id) && catalog.English != api.EnglishNamed) || !catalogContainsVoice(catalog, id) {
 		return "", unavailableVoiceError()
 	}
-	rawID := catalog.SubmissionVoiceID(publicID)
-	if rawID == "" {
-		return "", unavailableVoiceError()
-	}
-	if api.IsEnglishVoice(publicID) && catalog.English != api.EnglishNamed {
-		return "", unavailableVoiceError()
-	}
-	if !catalogContainsVoice(catalog, publicID) {
-		return "", unavailableVoiceError()
-	}
-	return rawID, nil
+	return wire, nil
 }
 
 func catalogContainsLanguage(catalog *api.HostedCatalog, language string) bool {
-	if catalog == nil {
-		return false
-	}
-	requested := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(language, "_", "-")))
-	base, regional := requested, false
-	if index := strings.IndexByte(requested, '-'); index >= 0 {
-		base, regional = requested[:index], true
-	}
-	for _, candidate := range catalog.Voices {
-		if candidate.LanguageCode != base {
-			continue
-		}
-		if !regional || candidate.LocaleCode == requested ||
-			(strings.HasPrefix(candidate.ID, "st_") && candidate.LocaleCode == base) {
-			return true
-		}
-	}
-	return false
+	return catalogMatches(catalog, "", language)
 }
 
 func catalogContainsPair(catalog *api.HostedCatalog, voice, language string) bool {
+	return voice != "" && catalogMatches(catalog, voice, language)
+}
+
+func catalogMatches(catalog *api.HostedCatalog, voice, language string) bool {
 	if catalog == nil {
 		return false
 	}
-	if voice == "" {
-		return false
-	}
-	requested := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(language, "_", "-")))
-	base, regional := requested, false
-	if index := strings.IndexByte(requested, '-'); index >= 0 {
-		base, regional = requested[:index], true
-	}
-	for _, candidate := range catalog.Voices {
-		if candidate.ID != voice || candidate.LanguageCode != base {
+	locale := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(language)), "_", "-")
+	base, _, regional := strings.Cut(locale, "-")
+	for _, v := range catalog.Voices {
+		if v.LanguageCode != base || (voice != "" && v.ID != voice) {
 			continue
 		}
-		if !regional || candidate.LocaleCode == requested ||
-			(strings.HasPrefix(candidate.ID, "st_") && candidate.LocaleCode == base) {
+		if !regional || v.LocaleCode == locale || (v.LocaleCode == base && strings.HasPrefix(v.ID, "st_")) {
 			return true
 		}
 	}
@@ -168,18 +158,7 @@ func catalogContainsPair(catalog *api.HostedCatalog, voice, language string) boo
 }
 
 func catalogContainsVoice(catalog *api.HostedCatalog, voice string) bool {
-	if catalog == nil {
-		return false
-	}
-	if voice == "" {
-		return false
-	}
-	for _, candidate := range catalog.Voices {
-		if candidate.ID == voice {
-			return true
-		}
-	}
-	return false
+	return catalog != nil && voice != "" && slices.ContainsFunc(catalog.Voices, func(v api.Voice) bool { return v.ID == voice })
 }
 
 func languageDefaultForSubmission(ctx context.Context, base, lang string) (*api.Voice, error) {
@@ -195,7 +174,7 @@ func languageDefaultForSubmission(ctx context.Context, base, lang string) (*api.
 }
 
 func catalogDefaultsError() error {
-	return structuredExitError(1, "could not verify the deployed language defaults", "CLI_ERROR", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all before submitting.", true, 0)
+	return cliError(1, "could not verify the deployed language defaults", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all before submitting.", true)
 }
 
 func unavailableVoiceError() error {

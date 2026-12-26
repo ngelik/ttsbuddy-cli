@@ -15,9 +15,7 @@ var (
 	errEmailCodeIncorrect    = errors.New("email code incorrect")
 )
 
-// browserRequiredError carries a stable internal classification while keeping
-// the legacy safe error text used by callers and tests. Provider state is
-// never copied into the message.
+// Keep provider details out of browser handoff messages.
 type browserRequiredError struct{ message string }
 
 func (e *browserRequiredError) Error() string { return e.message }
@@ -26,24 +24,15 @@ func (e *browserRequiredError) Is(target error) bool {
 }
 
 func browserRequiredWithMessage(message string) error {
-	return &browserRequiredError{message: message}
+	return &browserRequiredError{message}
 }
 
-// IsSignupEmailExists reports the safe, fixed error returned when signup is
-// attempted for an existing identifier. It never exposes Clerk response text.
 func IsSignupEmailExists(err error) bool { return errors.Is(err, errSignupEmailExists) }
 
-// IsSignupBrowserFallback reports that terminal signup cannot satisfy the
-// provider's requirements and must continue in a browser.
 func IsSignupBrowserFallback(err error) bool { return errors.Is(err, errSignupBrowserFallback) }
 
-// IsBrowserAuthRequired reports that the provider requires an interactive
-// browser step (for example MFA, client trust, or a new-password task).
-// Provider response text is intentionally not exposed through this helper.
 func IsBrowserAuthRequired(err error) bool { return errors.Is(err, errBrowserAuthRequired) }
 
-// IsEmailCodeExpired and IsEmailCodeIncorrect expose only fixed flow classes;
-// provider response text remains private to the Clerk client.
 func IsEmailCodeExpired(err error) bool   { return errors.Is(err, errEmailCodeExpired) }
 func IsEmailCodeIncorrect(err error) bool { return errors.Is(err, errEmailCodeIncorrect) }
 
@@ -66,22 +55,13 @@ const (
 	SignUpComplete            SignUpState = "complete"
 )
 
-type Challenge struct {
-	SignInID       string
-	EmailAddressID string
-}
+type Challenge struct{ SignInID, EmailAddressID string }
 
-// SignUpChallenge identifies a native email-code signup attempt. The
-// native-client token remains private to Client and is carried across all
-// requests until a SessionProof is created or Cleanup is called.
 type SignUpChallenge struct {
 	SignUpID string
 }
 
-type SessionProof struct {
-	Token     string
-	SessionID string
-}
+type SessionProof struct{ Token, SessionID string }
 
 type flowError struct {
 	stage string
@@ -95,64 +75,37 @@ func wrapFlowError(stage string, err error) error {
 	if err == nil {
 		return nil
 	}
-	return &flowError{stage: stage, err: err}
+	return &flowError{stage, err}
 }
 
-// FailureStage returns a fixed, non-sensitive development diagnostic label.
-// It never includes Clerk response data, account identifiers, or credentials.
 func FailureStage(err error) string {
-	var flowErr *flowError
-	if errors.As(err, &flowErr) {
-		return flowErr.stage
+	if flow, ok := errors.AsType[*flowError](err); ok {
+		return flow.stage
 	}
 	return ""
 }
 
-// FailureCode returns an allowlisted Clerk protocol error code for
-// development diagnostics. Unknown codes are intentionally omitted so a
-// provider response can never become an account- or credential-bearing log.
+// Return only recognized codes for diagnostics.
 func FailureCode(err error) string {
-	var requestErr *RequestError
-	if !errors.As(err, &requestErr) {
+	requestErr, ok := errors.AsType[*RequestError](err)
+	if !ok {
 		return ""
 	}
 	code := strings.ToLower(strings.TrimSpace(requestErr.Code))
-	if _, ok := allowlistedFailureCodes[code]; !ok {
-		return ""
+	switch code {
+	case "captcha_required", "client_trust_required", "email_address_exists",
+		"email_exists", "form_code_expired", "form_code_incorrect",
+		"form_code_invalid", "form_email_address_blocked", "form_identifier_exists",
+		"form_identifier_not_found", "form_param_format_invalid", "form_param_missing",
+		"identifier_exists", "legal_acceptance_required", "legal_accepted_required",
+		"mfa_required", "multi_factor_required", "needs_client_trust",
+		"needs_new_password", "needs_second_factor", "new_password_required",
+		"rate_limit_exceeded", "second_factor_required", "too_many_requests":
+		return code
 	}
-	return code
+	return ""
 }
 
-var allowlistedFailureCodes = map[string]struct{}{
-	"captcha_required":           {},
-	"client_trust_required":      {},
-	"email_address_exists":       {},
-	"email_exists":               {},
-	"form_code_expired":          {},
-	"form_code_incorrect":        {},
-	"form_code_invalid":          {},
-	"form_email_address_blocked": {},
-	"form_identifier_exists":     {},
-	"form_identifier_not_found":  {},
-	"form_param_format_invalid":  {},
-	"form_param_missing":         {},
-	"identifier_exists":          {},
-	"legal_acceptance_required":  {},
-	"legal_accepted_required":    {},
-	"mfa_required":               {},
-	"multi_factor_required":      {},
-	"needs_client_trust":         {},
-	"needs_new_password":         {},
-	"needs_second_factor":        {},
-	"new_password_required":      {},
-	"rate_limit_exceeded":        {},
-	"second_factor_required":     {},
-	"too_many_requests":          {},
-}
-
-// APIVersion is the pinned Clerk Frontend API contract used by this package.
-// Keep this value visible to the development probe so its redacted evidence
-// can identify the exact protocol version without exposing request details.
 const APIVersion = "2026-05-12"
 
 type RequestError struct {

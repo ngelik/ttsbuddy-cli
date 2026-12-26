@@ -1,35 +1,24 @@
 package api
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
-
-	"crypto/rand"
 )
 
-// GenerateFromContent produces a deterministic idempotency key from input parameters.
-// Same text + voice + speed + language always produces the same key.
+// Keep full speed precision and the trailing separator when language is absent.
 func GenerateFromContent(text, voice string, speed float64, language ...string) string {
-	h := sha256.New()
-	// Use full float precision to avoid collapsing distinct speed values
-	// (e.g., 1.004 and 1.005 must produce different keys).
-	lang := ""
+	var lang string
 	if len(language) > 0 {
 		lang = language[0]
 	}
+	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%s|%s|%v|%s", text, voice, speed, lang)
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-// GenerateFromStdin produces a random UUID for stdin input (not deterministic).
-func GenerateFromStdin() string {
-	return generateUUID()
-}
-
-// GenerateNew produces a fresh UUID for retry with a new idempotency key.
-func GenerateNew() string {
-	return generateUUID()
-}
+func GenerateFromStdin() string { return generateUUID() }
+func GenerateNew() string       { return generateUUID() }
 
 func generateUUID() string {
 	b := make([]byte, 16)
