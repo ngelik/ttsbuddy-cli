@@ -2,13 +2,13 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -18,7 +18,9 @@ import (
 
 // DefaultAccountDeletionURL is the existing Clerk-authenticated deletion service.
 const DefaultAccountDeletionURL = "https://hndrrtessqblbnkimjdw.supabase.co/functions/v1/delete-account"
-const maxAccountDeletionBody = 1 << 20
+const maxAccountDeletionBody = maxCLIAuthBody
+
+var errInvalidReceipt = errors.New("invalid account deletion response; outcome is unknown")
 
 var deletionUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 var deletionErrorCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
@@ -44,44 +46,36 @@ func (e *AccountDeletionHTTPError) Error() string {
 	return fmt.Sprintf("account deletion request failed with status %d", e.StatusCode)
 }
 
-type AccountDeletionClient struct {
-	httpClient           *http.Client
-	url, bearer, version string
-}
+type AccountDeletionClient CLIAuthClient
 
 func NewAccountDeletionClient(endpoint, bearer, version string, allowCustom bool) (*AccountDeletionClient, error) {
-	if endpoint == "" {
-		endpoint = DefaultAccountDeletionURL
-	}
+	endpoint = cmp.Or(endpoint, DefaultAccountDeletionURL)
 	if err := ValidateAccountDeletionURL(endpoint, allowCustom); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(bearer) == "" || strings.ContainsAny(bearer, " \t\r\n") || strings.HasPrefix(bearer, "ttsb_") || strings.HasPrefix(bearer, "ttsc_") || strings.HasPrefix(bearer, "ttsa_") {
+	if strings.TrimSpace(bearer) == "" || strings.ContainsAny(bearer, " \t\r\n") ||
+		len(bearer) >= 5 && oneOf(bearer[:5], "ttsb_", "ttsc_", "ttsa_") {
 		return nil, errors.New("account deletion requires fresh Clerk verification")
 	}
-	return &AccountDeletionClient{
-		httpClient: &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }},
-		url:        endpoint, bearer: bearer, version: version,
-	}, nil
+	client := &http.Client{Timeout: time.Minute, CheckRedirect: stopRedirect}
+	return &AccountDeletionClient{client, endpoint, bearer, version}, nil
 }
 
 // ValidateAccountDeletionURL checks a destination before acquiring deletion proof.
 func ValidateAccountDeletionURL(endpoint string, allowCustom bool) error {
-	if endpoint == "" {
-		endpoint = DefaultAccountDeletionURL
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.RawPath != "" {
+	endpoint = cmp.Or(endpoint, DefaultAccountDeletionURL)
+	parsed := accessURL(endpoint)
+	if parsed == nil || parsed.ForceQuery || parsed.RawPath != "" {
 		return errors.New("invalid account deletion URL")
 	}
-	if endpoint != DefaultAccountDeletionURL && !allowCustom {
+	if !allowCustom && endpoint != DefaultAccountDeletionURL {
 		return errors.New("custom account deletion endpoint requires explicit opt in")
 	}
 	// The exact pinned Supabase URL is trusted independently of the speech API's host list.
-	if err := config.CheckCredentialedAPIURL(endpoint, endpoint == DefaultAccountDeletionURL || allowCustom); err != nil {
+	if config.CheckCredentialedAPIURL(endpoint, true) != nil {
 		return errors.New("unsafe account deletion URL")
 	}
-	if parsed.Path != "/functions/v1/delete-account" && parsed.Path != "/v1/delete-account" {
+	if !oneOf(parsed.Path, "/functions/v1/delete-account", "/v1/delete-account") {
 		return errors.New("invalid account deletion endpoint path")
 	}
 	return nil
@@ -95,28 +89,25 @@ func (c *AccountDeletionClient) Delete(ctx context.Context, idempotencyKey strin
 	if !deletionUUID.MatchString(idempotencyKey) {
 		return nil, 0, errors.New("account deletion requires a UUID idempotency key")
 	}
-	body, err := json.Marshal(struct {
+	body, err := jsonBody(struct {
 		IdempotencyKey      string `json:"idempotency_key"`
 		AppleManualFallback bool   `json:"apple_manual_fallback_confirmed,omitempty"`
 	}{idempotencyKey, appleManualFallback})
 	if err != nil {
 		return nil, 0, errors.New("creating account deletion request")
 	}
-	return c.do(ctx, http.MethodDelete, idempotencyKey, bytes.NewReader(body))
+	return c.do(ctx, http.MethodDelete, idempotencyKey, body)
 }
 
 func (c *AccountDeletionClient) do(ctx context.Context, method, key string, body io.Reader) (*AccountDeletionResponse, int, error) {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, c.url, body)
+	req, err := bearerRequest(ctx, method, c.url, body, c.bearer, c.version)
 	if err != nil {
 		return nil, 0, errors.New("creating account deletion request")
 	}
-	req.Header.Set("Authorization", "Bearer "+c.bearer)
-	req.Header.Set("User-Agent", "ttsbuddy-cli/"+c.version)
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", key)
 		// Do not let net/http replay a destructive request on a reused connection.
 		req.GetBody = nil
@@ -128,123 +119,75 @@ func (c *AccountDeletionClient) do(ctx context.Context, method, key string, body
 		}
 		return nil, 0, errors.New("sending account deletion request; outcome is unknown")
 	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAccountDeletionBody+1))
+	defer closeBody(resp.Body)
+	status := resp.StatusCode
+	data, err := readBounded(resp.Body, maxAccountDeletionBody)
 	if err != nil || len(data) > maxAccountDeletionBody {
-		return nil, resp.StatusCode, errors.New("invalid account deletion response; outcome is unknown")
+		return nil, status, errInvalidReceipt
 	}
-	result, err := parseAccountDeletionResponse(data, method, resp.StatusCode)
-	if err != nil {
-		return nil, resp.StatusCode, err
+	r, err := parseAccountDeletionResponse(data, method, status)
+	if err == nil && r.State != "none" {
+		if status != http.StatusOK {
+			err = &AccountDeletionHTTPError{status}
+		} else if method == http.MethodDelete && r.State != "completed" {
+			err = errors.New("account deletion is incomplete")
+		}
 	}
-	if method == http.MethodGet && resp.StatusCode == http.StatusNotFound && result.State == "none" {
-		return result, resp.StatusCode, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return result, resp.StatusCode, &AccountDeletionHTTPError{StatusCode: resp.StatusCode}
-	}
-	if method == http.MethodDelete && result.State != "completed" {
-		return result, resp.StatusCode, errors.New("account deletion is incomplete")
-	}
-	return result, resp.StatusCode, nil
+	return r, status, err
 }
 
 func parseAccountDeletionResponse(data []byte, method string, status int) (*AccountDeletionResponse, error) {
-	invalid := errors.New("invalid account deletion response; outcome is unknown")
-	// Reject duplicate keys and null typed fields, rather than allowing conflicting receipts.
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	token, err := decoder.Token()
-	if err != nil || token != json.Delim('{') {
-		return nil, invalid
-	}
-	fields := make(map[string]json.RawMessage)
-	for decoder.More() {
-		token, err = decoder.Token()
-		if err != nil {
-			return nil, invalid
-		}
-		name, ok := token.(string)
-		if !ok {
-			return nil, invalid
-		}
-		if _, exists := fields[name]; exists {
-			return nil, invalid
-		}
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			return nil, invalid
-		}
-		fields[name] = raw
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, invalid
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, invalid
-	}
-	safeFields := make(map[string]json.RawMessage)
-	for _, name := range []string{"success", "state", "retryable", "partial_cleanup", "error_category", "error_code", "correlation_id", "apple_authorization", "pending_count", "retry_after_seconds"} {
-		if raw, exists := fields[name]; exists {
-			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-				return nil, invalid
-			}
-			safeFields[name] = raw
-		}
-	}
-	if _, ok := fields["success"]; !ok {
-		return nil, invalid
-	}
-	safeData, err := json.Marshal(safeFields)
-	if err != nil {
-		return nil, invalid
-	}
 	var r AccountDeletionResponse
-	if err := json.Unmarshal(safeData, &r); err != nil {
-		return nil, invalid
+	// Match exact field names. Even ignored fields must be unique.
+	fields := map[string]any{
+		"success": &r.Success, "state": &r.State, "retryable": &r.Retryable, "partial_cleanup": &r.PartialCleanup,
+		"error_category": &r.ErrorCategory, "error_code": &r.ErrorCode, "correlation_id": &r.CorrelationID,
+		"apple_authorization": &r.AppleAuthorization, "pending_count": &r.PendingCount, "retry_after_seconds": &r.RetryAfterSeconds,
 	}
-	switch r.State {
-	case "", "none", "requested", "running", "failed", "completed":
-	default:
-		return nil, invalid
+	d := json.NewDecoder(bytes.NewReader(data))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, errInvalidReceipt
 	}
-	switch r.ErrorCategory {
-	case "", "authentication", "reverification_required", "stripe_cancellation", "apple_token_revocation", "provider_object_deletion", "provider_task_unknown", "database_cleanup", "clerk_deletion", "unknown":
-	default:
-		return nil, invalid
-	}
-	if r.ErrorCode != "" && !deletionErrorCode.MatchString(r.ErrorCode) {
-		return nil, invalid
-	}
-	if r.CorrelationID != "" && !deletionUUID.MatchString(r.CorrelationID) {
-		return nil, invalid
-	}
-	if r.PendingCount != nil && *r.PendingCount < 0 {
-		return nil, invalid
-	}
-	if r.RetryAfterSeconds != nil && (*r.RetryAfterSeconds < 1 || *r.RetryAfterSeconds > 300) {
-		return nil, invalid
-	}
-	if r.State == "completed" {
-		if status != http.StatusOK || !r.Success || r.CorrelationID == "" || r.Retryable || r.ErrorCategory != "" || r.ErrorCode != "" || r.PendingCount != nil || r.RetryAfterSeconds != nil {
-			return nil, invalid
+	seen := map[string]bool{}
+	for d.More() {
+		t, err := d.Token()
+		key, ok := t.(string)
+		var raw json.RawMessage
+		if err != nil || !ok || seen[key] || d.Decode(&raw) != nil {
+			return nil, errInvalidReceipt
 		}
-		switch r.AppleAuthorization {
-		case "not_linked", "revoked", "already_revoked_by_apple", "manual_action_required":
-		default:
-			return nil, invalid
+		seen[key] = true
+		if dst := fields[key]; dst != nil && (string(raw) == "null" || json.Unmarshal(raw, dst) != nil) {
+			return nil, errInvalidReceipt
+		}
+	}
+	if _, err := d.Token(); err != nil {
+		return nil, errInvalidReceipt
+	}
+	if _, err := d.Token(); err != io.EOF || !seen["success"] || r.Success != (status == http.StatusOK) {
+		return nil, errInvalidReceipt
+	}
+	if !oneOf(r.State, "", "none", "requested", "running", "failed", "completed") ||
+		!oneOf(r.ErrorCategory, "", "authentication", "reverification_required", "stripe_cancellation", "apple_token_revocation",
+			"provider_object_deletion", "provider_task_unknown", "database_cleanup", "clerk_deletion", "unknown") ||
+		r.Success && (r.State == "" || r.CorrelationID == "") ||
+		r.ErrorCode != "" && !deletionErrorCode.MatchString(r.ErrorCode) ||
+		r.CorrelationID != "" && !deletionUUID.MatchString(r.CorrelationID) ||
+		r.PendingCount != nil && *r.PendingCount < 0 ||
+		r.RetryAfterSeconds != nil && (*r.RetryAfterSeconds < 1 || *r.RetryAfterSeconds > 300) {
+		return nil, errInvalidReceipt
+	}
+	hasError := r.Retryable || r.ErrorCategory != "" || r.ErrorCode != ""
+	if r.State == "completed" {
+		if !r.Success || hasError || r.PendingCount != nil || r.RetryAfterSeconds != nil ||
+			!oneOf(r.AppleAuthorization, "not_linked", "revoked", "already_revoked_by_apple", "manual_action_required") {
+			return nil, errInvalidReceipt
 		}
 	} else if r.AppleAuthorization != "" {
-		return nil, invalid
+		return nil, errInvalidReceipt
 	}
-	if r.State == "none" && (method != http.MethodGet || status != http.StatusNotFound || r.Success || r.PartialCleanup || r.Retryable || r.CorrelationID != "" || r.ErrorCategory != "" || r.ErrorCode != "") {
-		return nil, invalid
-	}
-	if status == http.StatusOK {
-		if !r.Success || r.State == "" || r.State == "none" || r.CorrelationID == "" {
-			return nil, invalid
-		}
-	} else if r.Success || r.State == "completed" {
-		return nil, invalid
+	if r.State == "none" && (method != http.MethodGet || status != http.StatusNotFound || r.PartialCleanup || hasError || r.CorrelationID != "") {
+		return nil, errInvalidReceipt
 	}
 	return &r, nil
 }

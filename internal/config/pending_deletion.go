@@ -4,11 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/mail"
-	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
-	"strings"
 	"time"
 )
 
@@ -44,43 +41,22 @@ var deletionUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 
 func validatePendingDeletion(s PendingDeletion) error {
 	invalid := errors.New("pending deletion state is invalid")
-	if s.Version != PendingDeletionVersion || !IsPendingAuthID(s.ChallengeID) {
-		return invalid
-	}
 	address, err := mail.ParseAddress(s.Email)
-	if err != nil || address.Address != s.Email || len(s.Email) > 254 {
+	valid := pendingAuthIDFields.MatchString
+	if s.Version != PendingDeletionVersion || !IsPendingAuthID(s.ChallengeID) ||
+		err != nil || address.Address != s.Email || len(s.Email) > 254 ||
+		!challengeWindow(s.CreatedAt, s.ExpiresAt, time.Now()) ||
+		validateOrigin(s.ClerkOrigin) != nil || !validEndpoint(s.Endpoint, false) ||
+		!valid(s.SignInID) || !valid(s.EmailAddressID) ||
+		!validToken(s.NativeClientToken, 0, 8192) || !validToken(s.Proof, 0, 8192) {
 		return invalid
 	}
-	if s.CreatedAt.IsZero() || !s.ExpiresAt.After(s.CreatedAt) || s.ExpiresAt.Sub(s.CreatedAt) > PendingAuthTTL || s.CreatedAt.After(time.Now().Add(time.Minute)) {
+	if (s.OwnerID != "" && !valid(s.OwnerID)) || (s.SessionID != "" && !valid(s.SessionID)) ||
+		(s.RequestID != "" && !deletionUUID.MatchString(s.RequestID)) ||
+		(s.Submitted && (s.OwnerID == "" || s.RequestID == "")) {
 		return invalid
 	}
-	if validateOrigin(s.ClerkOrigin) != nil {
-		return invalid
-	}
-	u, err := url.Parse(s.Endpoint)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return invalid
-	}
-	if !pendingAuthIDFields.MatchString(s.SignInID) || !pendingAuthIDFields.MatchString(s.EmailAddressID) {
-		return invalid
-	}
-	for _, token := range []string{s.NativeClientToken, s.Proof} {
-		if len(token) > 8192 || strings.IndexFunc(token, func(r rune) bool { return r <= ' ' }) >= 0 {
-			return invalid
-		}
-	}
-	if s.OwnerID != "" && !pendingAuthIDFields.MatchString(s.OwnerID) {
-		return invalid
-	}
-	if s.SessionID != "" && !pendingAuthIDFields.MatchString(s.SessionID) {
-		return invalid
-	}
-	if s.RequestID != "" && !deletionUUID.MatchString(s.RequestID) {
-		return invalid
-	}
-	if s.Submitted && (s.OwnerID == "" || s.RequestID == "") {
-		return invalid
-	}
+
 	switch s.State {
 	case "verification_required", "ready", "unknown", "requested", "running", "failed", "none":
 		if s.NativeClientToken == "" {
@@ -101,63 +77,25 @@ func validatePendingDeletion(s PendingDeletion) error {
 	return nil
 }
 
-func deletionPath() (string, error) {
-	dir, err := configDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, pendingDeletionFile), nil
-}
+func deletionPath() (string, error) { return statePath(pendingDeletionFile) }
 
 func LoadPendingDeletion() (*PendingDeletion, error) {
 	path, err := deletionPath()
 	if err != nil {
 		return nil, err
 	}
-	if err = CheckConfigDirPermissions(filepath.Dir(path)); err != nil {
-		return nil, err
-	}
-	if err = checkPendingAuthFile(path); err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxPendingAuthSize {
-		return nil, errors.New("pending deletion state is too large")
-	}
-	var s PendingDeletion
-	if json.Unmarshal(data, &s) != nil {
-		return nil, errors.New("pending deletion state is malformed")
-	}
-	if err = validatePendingDeletion(s); err != nil {
-		return nil, err
-	}
-	return &s, nil
+	return readPending(path, "deletion", validatePendingDeletion)
 }
 
 func SavePendingDeletion(s PendingDeletion) error {
 	if err := validatePendingDeletion(s); err != nil {
 		return err
 	}
-	dir, err := configDir()
+	path, err := pendingWritePath(pendingDeletionFile)
 	if err != nil {
 		return err
 	}
-	if err = CheckConfigDirPermissions(dir); err != nil {
-		return err
-	}
-	if _, err = ConfigDir(); err != nil {
-		return err
-	}
-	path := filepath.Join(dir, pendingDeletionFile)
-	if err = checkPendingAuthFile(path); err != nil {
-		return err
-	}
+
 	data, err := json.Marshal(s)
 	if err != nil {
 		return err
@@ -172,22 +110,20 @@ func ClearPendingDeletion(id string) error {
 	if !IsPendingAuthID(id) {
 		return errors.New("invalid deletion challenge ID")
 	}
-	s, err := LoadPendingDeletion()
+	path, err := deletionPath()
 	if err != nil {
 		return err
 	}
-	if s == nil {
-		return nil
+	s, err := readPending(path, "deletion", validatePendingDeletion)
+	if err != nil || s == nil {
+		return err
 	}
+
 	if s.ChallengeID != id {
 		return errors.New("deletion challenge changed concurrently")
 	}
 	if s.Submitted {
 		return errors.New("a submitted deletion cannot be cancelled")
-	}
-	path, err := deletionPath()
-	if err != nil {
-		return err
 	}
 	return os.Remove(path)
 }

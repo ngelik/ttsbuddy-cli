@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-const maxRecoveryRetryAfterSeconds = int64(9223372036)
+const maxRecoveryRetryAfterSeconds = maxParsedRetryAfterSeconds
 
 // Error code constants matching the agent-tts API.
 const (
@@ -111,9 +111,9 @@ type Billing struct {
 
 // APIError is the structured error from the API.
 type APIError struct {
-	Code    string      `json:"code"`
-	Message string      `json:"message"`
-	Details interface{} `json:"details,omitempty"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Details any    `json:"details,omitempty"`
 }
 
 // Meta contains request metadata.
@@ -135,8 +135,8 @@ type APIResponseError struct {
 }
 
 func (e *APIResponseError) Error() string {
-	if e.Response.Error != nil {
-		return fmt.Sprintf("API error %d: [%s] %s", e.StatusCode, e.Response.Error.Code, e.Response.Error.Message)
+	if detail := e.Response.Error; detail != nil {
+		return fmt.Sprintf("API error %d: [%s] %s", e.StatusCode, detail.Code, detail.Message)
 	}
 	return fmt.Sprintf("API error %d", e.StatusCode)
 }
@@ -185,44 +185,24 @@ type CLIAction struct {
 	URL            string   `json:"url,omitempty"`
 }
 
-// NewCLIError creates a CLIError for local failures.
 func NewCLIError(code, message string) CLIError {
-	e := CLIError{Success: false}
-	e.Error.Code = code
-	e.Error.Message = message
-	return e
+	return CLIError{Error: CLIErrorDetail{Code: code, Message: message}}
 }
 
-// NewCLIErrorWithRecovery creates an additive recovery-aware error envelope.
 func NewCLIErrorWithRecovery(code, message, reason, nextAction string, retryable bool, retryAfterSeconds int) CLIError {
 	e := NewCLIError(code, message)
-	e.Error.Reason = reason
-	e.Error.NextAction = nextAction
-	e.Error.Retryable = retryable
-	if retryAfterSeconds >= 1 && int64(retryAfterSeconds) <= maxRecoveryRetryAfterSeconds {
+	e.Error.Reason, e.Error.NextAction, e.Error.Retryable = reason, nextAction, retryable
+	if retryAfterSeconds > 0 && int64(retryAfterSeconds) <= maxRecoveryRetryAfterSeconds {
 		e.Error.RetryAfterSeconds = retryAfterSeconds
 	}
 	return e
 }
 
-// IsRetryable returns true if the error/status combination should be retried.
-func IsRetryable(code string, httpStatus int) bool {
-	if httpStatus == 429 {
-		return true
-	}
-	if httpStatus == 502 || httpStatus == 500 {
-		return true
-	}
-	return false
+func IsRetryable(_ string, status int) bool {
+	return oneOf(status, 429, 500, 502)
 }
 
-// IsJobPersistenceFailure identifies the server's stop response for a job
-// whose provider submission succeeded but could not be safely persisted. The
-// API currently uses INTERNAL_ERROR for this response, so require both its
-// stable message prefix and explicit same-key stop instruction. Treating
-// appended server details as part of the signal is safe because this detector
-// only stops automatic submission retries; user-facing output is separately
-// allowlisted.
+// The provider may already be running this job. Match both server instructions.
 func IsJobPersistenceFailure(response *TTSResponse) bool {
 	if response == nil || response.Error == nil || response.Error.Code != ErrInternalError {
 		return false
@@ -232,24 +212,6 @@ func IsJobPersistenceFailure(response *TTSResponse) bool {
 		strings.Contains(message, strings.ToLower(jobPersistenceNoRetryInstruction))
 }
 
-// NeedsNewIdempotencyKey returns true if the error message indicates
-// the client should generate a fresh idempotency key before retrying.
 func NeedsNewIdempotencyKey(err *APIError) bool {
-	if err == nil {
-		return false
-	}
-	return contains(err.Message, "new Idempotency-Key") || contains(err.Message, "Use a new Idempotency-Key")
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && searchString(s, substr)
-}
-
-func searchString(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
+	return err != nil && strings.Contains(err.Message, "new Idempotency-Key")
 }

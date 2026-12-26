@@ -7,7 +7,6 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"github.com/ngelik/ttsbuddy-cli/internal/api"
 	"github.com/ngelik/ttsbuddy-cli/internal/config"
 	"github.com/spf13/cobra"
 )
@@ -25,41 +24,30 @@ const missingAPIKeyMessage = "no credential configured. " + authMethodSuggestion
 
 // Global flag values.
 var (
-	flagAPIKey           string
-	flagConfigDir        string
-	flagJSON             bool
-	flagQuiet            bool
-	flagExecutionContext string
-	configDirOverrideErr error
+	flagAPIKey, flagConfigDir, flagExecutionContext string
+	flagJSON, flagQuiet                             bool
+	configDirOverrideErr                            error
 )
 
 // Resolved config available to all commands after PersistentPreRunE.
 var resolvedCfg *config.ResolvedConfig
 
-// resolvedExecutionContext is the bounded declaration forwarded on synthesis
-// requests. Keep the wire values stable while accepting concise CLI values.
 var resolvedExecutionContext = "unknown"
 
 func resolveExecutionContext(flagValue, envValue string, flagSet bool) (string, error) {
-	value := strings.TrimSpace(envValue)
 	if flagSet {
-		value = strings.TrimSpace(flagValue)
+		envValue = flagValue
 	}
-	if value == "" {
+	value := strings.TrimSpace(envValue)
+	context := strings.ToLower(value)
+	if context == "" || context == "unknown" {
 		return "unknown", nil
 	}
-	switch strings.ToLower(value) {
-	case "unknown":
-		return "unknown", nil
-	case "human", "human_declared":
-		return "human_declared", nil
-	case "agent", "agent_declared":
-		return "agent_declared", nil
-	case "automation", "automation_declared":
-		return "automation_declared", nil
-	default:
-		return "", fmt.Errorf("invalid execution context %q; use unknown, human, agent, or automation", value)
+	switch name := strings.TrimSuffix(context, "_declared"); name {
+	case "human", "agent", "automation":
+		return name + "_declared", nil
 	}
+	return "", fmt.Errorf("invalid execution context %q; use unknown, human, agent, or automation", value)
 }
 
 var rootCmd = &cobra.Command{
@@ -81,32 +69,27 @@ download <job_id>; email verification requires an authorized mailbox owner.`,
 		if commandUsesTTSSubmission(cmd) {
 			resolved, err := resolveExecutionContext(flagExecutionContext, os.Getenv("TTSBUDDY_EXECUTION_CONTEXT"), cmd.Flags().Changed("execution-context"))
 			if err != nil {
-				return structuredExitError(2, err.Error(), "CLI_ERROR", "INVALID_EXECUTION_CONTEXT", "Set --execution-context or TTSBUDDY_EXECUTION_CONTEXT to unknown, human, agent, or automation.", false, 0)
+				return cliError(2, err.Error(), "INVALID_EXECUTION_CONTEXT", "Set --execution-context or TTSBUDDY_EXECUTION_CONTEXT to unknown, human, agent, or automation.", false)
 			}
 			resolvedExecutionContext = resolved
 		} else {
 			resolvedExecutionContext = "unknown"
 		}
+		err := config.SetConfigDirOverride(flagConfigDir)
 		if cmd.Flags().Changed("config-dir") && strings.TrimSpace(flagConfigDir) == "" {
+			err = fmt.Errorf("--config-dir requires an absolute path")
+		}
+		if err != nil {
+			if cmd.Name() != "doctor" {
+				return err
+			}
 			_ = config.SetConfigDirOverride("")
-			if cmd.Name() == "doctor" {
-				configDirOverrideErr = fmt.Errorf("--config-dir requires an absolute path")
-				return nil
-			}
-			return fmt.Errorf("--config-dir requires an absolute path")
+			configDirOverrideErr = err
+			return nil
 		}
-		if err := config.SetConfigDirOverride(flagConfigDir); err != nil {
-			if cmd.Name() == "doctor" {
-				_ = config.SetConfigDirOverride("")
-				configDirOverrideErr = err
-				return nil
-			}
-			return err
-		}
-		// Commands that work without disk config — skip loading to avoid
-		// failing on broken HOME/permissions.
-		switch {
-		case cmd.Name() == "version", cmd.Name() == "help", cmd.Name() == "voices", cmd.Name() == "doctor", isCompletionCommand(cmd):
+
+		name := cmd.Name()
+		if name == "version" || name == "help" || name == "voices" || name == "doctor" || isCompletionCommand(cmd) {
 			resolvedCfg = nil // clear stale state
 			return nil
 		}
@@ -116,50 +99,41 @@ download <job_id>; email verification requires an authorized mailbox owner.`,
 			return fmt.Errorf("loading config: %w", err)
 		}
 
-		flags := config.FlagValues{}
-		if cmd.Flags().Changed("key") {
-			flags.APIKey = &flagAPIKey
-		}
-
 		var warnings []string
-		resolvedCfg, warnings = config.Resolve(cfg, flags)
+		resolvedCfg, warnings = config.Resolve(cfg, credentialFlags(cmd))
 
 		if !flagJSON {
 			for _, w := range warnings {
-				_, _ = fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
+				fmt.Fprintln(os.Stderr, "Warning:", w)
 			}
 		}
 
-		// Block untrusted API URL destinations only before commands that
-		// can send bearer credentials over the network.
 		if resolvedCfg.APIKey != "" && commandUsesCredentialedAPI(cmd) {
-			if err := config.CheckCredentialedAPIURL(resolvedCfg.APIURL, resolvedCfg.AllowCustomAPIURL); err != nil {
-				return err
-			}
+			return config.CheckCredentialedAPIURL(resolvedCfg.APIURL, resolvedCfg.AllowCustomAPIURL)
 		}
-
 		return nil
 	},
 }
 
+func credentialFlags(cmd *cobra.Command) config.FlagValues {
+	if cmd.Flags().Changed("key") {
+		return config.FlagValues{APIKey: &flagAPIKey}
+	}
+	return config.FlagValues{}
+}
+
 func commandUsesCredentialedAPI(cmd *cobra.Command) bool {
 	switch cmd.CommandPath() {
-	case "ttsbuddy speak", "ttsbuddy web", "ttsbuddy status", "ttsbuddy download":
+	case "ttsbuddy status", "ttsbuddy download", "ttsbuddy billing plans", "ttsbuddy billing status",
+		"ttsbuddy billing quote", "ttsbuddy billing upgrade":
 		return true
-	case "ttsbuddy billing plans", "ttsbuddy billing status", "ttsbuddy billing quote", "ttsbuddy billing upgrade":
-		return true
-	default:
-		return false
 	}
+	return commandUsesTTSSubmission(cmd)
 }
 
 func commandUsesTTSSubmission(cmd *cobra.Command) bool {
-	switch cmd.CommandPath() {
-	case "ttsbuddy speak", "ttsbuddy web":
-		return true
-	default:
-		return false
-	}
+	path := cmd.CommandPath()
+	return path == "ttsbuddy speak" || path == "ttsbuddy web"
 }
 
 func init() {
@@ -167,50 +141,46 @@ func init() {
 	Version, Commit, Date = resolveBuildMetadata(Version, Commit, Date, info, ok)
 
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
-	rootCmd.SetFlagErrorFunc(helpOnFlagError)
-	rootCmd.PersistentFlags().StringVarP(&flagAPIKey, "key", "k", "", "API key (overrides config/env)")
-	rootCmd.PersistentFlags().StringVar(&flagConfigDir, "config-dir", "", "config/session directory (absolute path; env: TTSBUDDY_CONFIG_DIR)")
-	rootCmd.PersistentFlags().BoolVar(&flagJSON, "json", false, "JSON output to stdout only")
-	rootCmd.PersistentFlags().BoolVar(&flagQuiet, "quiet", false, "suppress progress output")
-	rootCmd.PersistentFlags().StringVar(&flagExecutionContext, "execution-context", "", "declared execution context for synthesis (unknown, human, agent, automation; env: TTSBUDDY_EXECUTION_CONTEXT)")
+	rootCmd.SetFlagErrorFunc(showHelpForUsageError)
+	flags := rootCmd.PersistentFlags()
+	flags.StringVarP(&flagAPIKey, "key", "k", "", "API key (overrides config/env)")
+	flags.StringVar(&flagConfigDir, "config-dir", "", "config/session directory (absolute path; env: TTSBUDDY_CONFIG_DIR)")
+	flags.BoolVar(&flagJSON, "json", false, "JSON output to stdout only")
+	flags.BoolVar(&flagQuiet, "quiet", false, "suppress progress output")
+	flags.StringVar(&flagExecutionContext, "execution-context", "", "declared execution context for synthesis (unknown, human, agent, automation; env: TTSBUDDY_EXECUTION_CONTEXT)")
 
 	rootCmd.SetVersionTemplate(versionString() + "\n")
 	rootCmd.Version = Version
 }
 
-// Execute runs the root command and exits with the correct code.
 func Execute() error {
-	if err := rootCmd.Execute(); err != nil {
-		exitCode := 1
-		helpShown := false
-		switch e := err.(type) {
-		case *helpShownError:
-			exitCode = e.code
-			helpShown = true
-		case *exitError:
-			exitCode = e.code
-		}
-
-		if flagJSON {
-			var payload any = api.NewCLIError("CLI_ERROR", err.Error())
-			if exitErr, ok := err.(*exitError); ok {
-				if exitErr.jsonPayload != nil {
-					payload = exitErr.jsonPayload
-				} else {
-					payload = structuredErrorPayload(exitErr)
-				}
-			}
-			data, _ := json.MarshalIndent(payload, "", "  ")
-			_, _ = fmt.Fprintln(os.Stdout, string(data))
-		} else if !helpShown {
-			fmt.Fprintln(os.Stderr, "Error:", err)
-			if exitErr, ok := err.(*exitError); ok && exitErr.idempotencyKey != "" && strings.Contains(exitErr.nextAction, "<same-value>") {
-				action := strings.ReplaceAll(exitErr.nextAction, "<same-value>", exitErr.idempotencyKey)
-				fmt.Fprintf(os.Stderr, "Recovery: %s\n", action)
-			}
-		}
-
-		os.Exit(exitCode)
+	err := rootCmd.Execute()
+	if err == nil {
+		return nil
 	}
+
+	help, shown := err.(*helpShownError)
+	failure, structured := err.(*exitError)
+	if shown {
+		failure = plainExit(help.code, help.msg)
+	} else if !structured {
+		failure = plainExit(1, err.Error())
+	}
+	if flagJSON {
+		payload := failure.jsonPayload
+		if payload == nil {
+			payload = structuredErrorPayload(failure)
+		}
+		data, _ := json.MarshalIndent(payload, "", "  ")
+		fmt.Println(string(data))
+	} else if !shown {
+		fmt.Fprintln(os.Stderr, "Error:", failure.msg)
+		if failure.idempotencyKey != "" && strings.Contains(failure.nextAction, "<same-value>") {
+			fmt.Fprintln(os.Stderr, "Recovery:", strings.ReplaceAll(failure.nextAction, "<same-value>", failure.idempotencyKey))
+		}
+	}
+	os.Exit(failure.code)
 	return nil
 }
+
+func writeCompactJSON(v any) error { return json.NewEncoder(os.Stdout).Encode(v) }

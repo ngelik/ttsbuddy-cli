@@ -1,15 +1,16 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"time"
 
 	"github.com/ngelik/ttsbuddy-cli/internal/api"
 	"github.com/ngelik/ttsbuddy-cli/internal/config"
+	"github.com/ngelik/ttsbuddy-cli/internal/display"
 	"github.com/spf13/cobra"
 )
 
@@ -26,256 +27,205 @@ var statusCmd = &cobra.Command{
 If no job_id is provided, checks the most recent job.
 Use --watch to poll until the job reaches a terminal state.`,
 	Args: maxArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return runStatus(cmd, args)
-	},
+	RunE: runStatus,
 }
 
 func init() {
-	statusCmd.Flags().BoolVar(&statusWatch, "watch", false, "poll until terminal state or timeout")
-	statusCmd.Flags().StringVar(&statusTimeout, "timeout", "", "poll timeout for --watch (default: 10m)")
+	f := statusCmd.Flags()
+	f.BoolVar(&statusWatch, "watch", false, "poll until terminal state or timeout")
+	f.StringVar(&statusTimeout, "timeout", "", "poll timeout for --watch (default: 10m)")
 	rootCmd.AddCommand(statusCmd)
 }
 
-func runStatus(cmd *cobra.Command, args []string) error {
+func runStatus(_ *cobra.Command, args []string) error {
 	resolved := resolvedCfg
-	if resolved == nil {
-		return structuredExitError(1, "config not loaded", "CLI_ERROR", "INVALID_CONFIGURATION", "Run ttsbuddy doctor.", false, 0)
+	if err := jobAuthError(resolved); err != nil {
+		return err
 	}
-	if resolved.APIKey == "" {
-		if resolved.CLISessionExpired {
-			return structuredExitError(1, "CLI session has expired. "+authMethodSuggestion, "CLI_ERROR", "SESSION_EXPIRED", authMethodSuggestion, false, 0)
-		}
-		return structuredExitError(2, missingAPIKeyMessage, "CLI_ERROR", "AUTH_REQUIRED", authMethodSuggestion, false, 0)
-	}
-
-	// Determine job ID
+	const passID = "Pass an explicit job ID: ttsbuddy status <job_id>."
 	var jobID string
 	if len(args) > 0 {
 		jobID = args[0]
 	} else {
 		lj, ljErr := config.LoadLastJob()
 		if ljErr != nil {
-			return structuredExitError(1, "could not read the last job", "CLI_ERROR", "LOCAL_STATE_ERROR", "Pass an explicit job ID: ttsbuddy status <job_id>.", false, 0)
+			return cliError(1, "could not read the last job", "LOCAL_STATE_ERROR", passID, false)
 		}
 		if lj == nil {
-			missing := structuredExitError(2, "no job ID provided and no recent job found. Usage: ttsbuddy status <job_id>", "CLI_ERROR", "JOB_ID_REQUIRED", "Pass an explicit job ID: ttsbuddy status <job_id>.", false, 0)
-			missing.action = requiredAction(actionStatus, "job_id")
-			return missing
+			return cliError(2, "no job ID provided and no recent job found. Usage: ttsbuddy status <job_id>", "JOB_ID_REQUIRED", passID, false).withJobAction(requiredAction(actionStatus, "job_id"))
 		}
 		jobID = lj.JobID
 		stderrMsg("Using last job: %s\n", jobID)
 	}
-	if err := validateJobID(jobID); err != nil {
-		return structuredExitError(2, err.Error(), "CLI_ERROR", "INVALID_ARGUMENT", "Use the opaque job ID returned by TTS Buddy.", false, 0)
+	if err := jobIDError(jobID); err != nil {
+		return err
 	}
-
 	client := api.NewClient(resolved.APIURL, resolved.APIKey, Version)
 
-	// Single GET (default)
-	if !statusWatch {
-		return statusOnce(client, jobID, resolved)
+	if statusWatch {
+		return statusPoll(client, jobID, resolved)
 	}
-
-	// --watch: poll until terminal
-	return statusPoll(client, jobID, resolved)
+	return statusOnce(client, jobID, resolved)
 }
 
 func statusOnce(client *api.Client, jobID string, resolved *config.ResolvedConfig) error {
 	resp, _, err := client.GetStatusMetadata(context.Background(), jobID)
-	if err != nil {
-		if mapped := jobProtocolError(err, jobID, statusAction); mapped != nil {
-			return mapped
-		}
-		return handleStatusErrorWithCredential(err, jobID, resolved.APIKey)
+	if err == nil {
+		return renderStatus(resp, jobID, resolved)
 	}
-	return renderStatus(resp, jobID, resolved)
+	if e := jobProtocolError(err, jobID, statusAction); e != nil {
+		return e
+	}
+	return handleStatusErrorWithCredential(err, jobID, resolved.APIKey)
 }
 
 func statusPoll(client *api.Client, jobID string, resolved *config.ResolvedConfig) error {
-	timeout := resolved.PollTimeout
-	if statusTimeout != "" {
-		timeout = statusTimeout
-	}
-
-	dur, err := time.ParseDuration(timeout)
+	cfg := *resolved
+	cfg.PollTimeout = cmp.Or(statusTimeout, cfg.PollTimeout)
+	timeout, err := time.ParseDuration(cfg.PollTimeout)
 	if err != nil {
-		return structuredExitError(2, fmt.Sprintf("invalid timeout value: %s (use Go duration syntax like 30s, 2m, 10m)", timeout), "CLI_ERROR", "INVALID_TIMEOUT", "Use Go duration syntax such as 30s, 2m, or 10m.", false, 0)
+		return invalidJobTimeout(cfg.PollTimeout)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := jobContext()
 	defer stop()
+	return pollJob(ctx, client, jobID, &cfg, timeout, nil, nil, func(r *api.TTSResponse) error {
+		return renderStatus(r, jobID, resolved)
+	}, statusAction)
+}
 
-	deadline := time.Now().Add(dur)
-	var delay time.Duration
-
-	for {
-		if time.Now().After(deadline) {
-			timedOut := structuredExitError(1, fmt.Sprintf("polling timed out after %s", timeout), "CLI_ERROR", "POLL_TIMEOUT", fmt.Sprintf("Resume with: ttsbuddy status %s --watch", jobID), true, 0)
-			timedOut.action = statusAction(jobID)
-			return timedOut
-		}
-		resp, pollStatus, err := client.GetStatusMetadata(ctx, jobID)
-		if err != nil {
-			if mapped := jobProtocolError(err, jobID, statusAction); mapped != nil {
-				return mapped
-			}
-			if isPermanentError(err, pollStatus) {
-				return handleStatusErrorWithCredential(err, jobID, resolved.APIKey)
-			}
-			stderrMsg("Status check failed (HTTP %d), retrying...\n", pollStatus)
-		} else {
-			switch resp.Status {
-			case "completed", "failed", "expired":
-				return renderStatus(resp, jobID, resolved)
-			case "processing":
-				elapsed := time.Since(deadline.Add(-dur))
-				stderrMsg("%s elapsed\n", renderProgress(resp, elapsed))
-			default:
-				return &exitError{code: 1, msg: fmt.Sprintf("unexpected job status from API. Job ID: %s", jobID)}
-			}
-		}
-		var delayHint *int
-		delay, delayHint = nextStatusDelay(delay, resp)
-		if timeoutErr := pollDelayDeadlineError(jobID, deadline, delay, delayHint); timeoutErr != nil {
-			timeoutErr.action = statusAction(jobID)
-			return timeoutErr
-		}
-
-		select {
-		case <-ctx.Done():
-			if !flagJSON {
-				fmt.Fprintf(os.Stderr, "\nInterrupted. Resume with: ttsbuddy status %s --watch\n", jobID)
-			}
-			interrupted := structuredExitError(130, fmt.Sprintf("interrupted while polling job %s", jobID), "CLI_ERROR", "POLL_INTERRUPTED", fmt.Sprintf("Resume with: ttsbuddy status %s --watch", jobID), true, 0)
-			interrupted.action = statusAction(jobID)
-			return interrupted
-		case <-time.After(delay):
-		}
+func jobIDError(id string) *exitError {
+	if err := validateJobID(id); err != nil {
+		return cliError(2, err.Error(), "INVALID_ARGUMENT", "Use the opaque job ID returned by TTS Buddy.", false)
 	}
+	return nil
+}
+
+const (
+	emptyJob      = "job status response was empty"
+	unexpectedJob = "unexpected job status from API. Job ID: "
+)
+
+func invalidJobResponse(message, command string) *exitError {
+	return cliError(1, message, "INVALID_RESPONSE", "Retry: ttsbuddy "+command, true)
+}
+
+func printStatus(format string, args ...any) { fmt.Fprintf(os.Stderr, format, args...) }
+
+// Candidate delivery tickets stay private in all job output.
+func publicJob(resp *api.TTSResponse) *api.TTSResponse {
+	public := api.PublicTTSResponse(resp)
+	if public != nil && api.CandidateAudioEnabled() {
+		public.AudioURL, public.StatusURL = "", ""
+	}
+	return public
 }
 
 func renderStatus(resp *api.TTSResponse, jobID string, resolved *config.ResolvedConfig) error {
 	if resp == nil {
-		return structuredExitError(1, "job status response was empty", "CLI_ERROR", "INVALID_RESPONSE", fmt.Sprintf("Retry: ttsbuddy status %s", jobID), true, 0)
+		return invalidJobResponse(emptyJob, "status "+jobID)
 	}
+	candidate := api.CandidateAudioEnabled()
 	switch resp.Status {
-	case "completed", "processing", "failed", "expired":
+	case "failed", "expired":
+		return jobFailure(resp, jobID)
+	case "processing", "completed":
 	default:
 		return unknownJobStatus(jobID)
 	}
-	if resp.Status == "failed" || resp.Status == "expired" {
-		// Terminal failures use the same sanitized recovery envelope in human
-		// and JSON modes; successful response shapes remain unchanged.
-		mapped := classifyTerminalResponse(resp, jobID)
-		if mapped.action == nil {
-			mapped.action = submissionRetryAction()
-		}
-		return mapped
-	}
-	if api.CandidateAudioEnabled() {
-		snapshot := *resp
-		snapshot.AudioURL, snapshot.StatusURL = "", ""
-		resp = &snapshot
-	} else if resp.Status == "completed" {
+	completed := resp.Status == "completed"
+	if completed && !candidate {
 		if err := validateCompletedAudioURL(resp, resolved); err != nil {
 			return err
 		}
 	}
-
 	if flagJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if api.CandidateAudioEnabled() && resp.Status == "completed" {
-			return enc.Encode(struct {
-				*api.TTSResponse
-				Action *api.CLIAction `json:"action"`
-			}{api.PublicTTSResponse(resp), downloadAction(jobID, jobID+".mp3")})
+		var action *api.CLIAction
+		if candidate && completed {
+			action = downloadAction(jobID, jobID+".mp3")
 		}
-		return enc.Encode(api.PublicTTSResponse(resp))
+		return display.PrintJSON(struct {
+			*api.TTSResponse
+			Action *api.CLIAction `json:"action,omitempty"`
+		}{publicJob(resp), action})
 	}
-
-	switch resp.Status {
-	case "completed":
-		fmt.Fprintf(os.Stderr, "Job %s: completed\n", jobID)
-		if api.CandidateAudioEnabled() {
-			fmt.Fprintf(os.Stderr, "Download: ttsbuddy download %s --output %s.mp3\n", jobID, jobID)
-		} else if resp.AudioURL != "" {
-			fmt.Fprintf(os.Stderr, "Audio URL: %s\n", resp.AudioURL)
-		}
-		if resp.Audio != nil {
-			if resp.Audio.DurationSeconds != nil {
-				fmt.Fprintf(os.Stderr, "Duration: %.1fs%s\n", *resp.Audio.DurationSeconds, metadataSourceSuffix(normalizeMetadataSource(resp.Audio.DurationSource)))
-			}
-			if resp.Audio.ExpiresAt != "" {
-				fmt.Fprintf(os.Stderr, "Expires: %s\n", resp.Audio.ExpiresAt)
-			}
-		}
-		renderCompletionSummary(resp, 0)
-		if resp.Billing != nil && resp.Billing.MonthlyMinutesUsed != nil {
-			fmt.Fprintf(os.Stderr, "Usage: %.1f min used", *resp.Billing.MonthlyMinutesUsed)
-			if resp.Billing.MonthlyMinutesLimit != nil {
-				fmt.Fprintf(os.Stderr, " / %.0f min limit", *resp.Billing.MonthlyMinutesLimit)
-			}
-			fmt.Fprintln(os.Stderr)
-		}
+	if !completed {
+		printStatus("Job %[1]s: still processing\nCheck again with: ttsbuddy status %[1]s\nOr poll until done: ttsbuddy status %[1]s --watch\n", jobID)
 		return nil
-
-	case "processing":
-		fmt.Fprintf(os.Stderr, "Job %s: still processing\n", jobID)
-		fmt.Fprintf(os.Stderr, "Check again with: ttsbuddy status %s\n", jobID)
-		fmt.Fprintf(os.Stderr, "Or poll until done: ttsbuddy status %s --watch\n", jobID)
-		return nil
-
-	default:
-		return &exitError{code: 1, msg: fmt.Sprintf("Job %s: unknown status returned by API", jobID)}
 	}
+	printStatus("Job %s: completed\n", jobID)
+	if candidate {
+		printStatus("Download: ttsbuddy download %s --output %s.mp3\n", jobID, jobID)
+	} else if resp.AudioURL != "" {
+		printStatus("Audio URL: %s\n", resp.AudioURL)
+	}
+	if audio := resp.Audio; audio != nil {
+		if audio.DurationSeconds != nil {
+			printStatus("Duration: %.1fs%s\n", *audio.DurationSeconds, metadataSourceSuffix(audio.DurationSource))
+		}
+		if audio.ExpiresAt != "" {
+			printStatus("Expires: %s\n", audio.ExpiresAt)
+		}
+	}
+	renderCompletionSummary(resp, 0)
+	if billing := resp.Billing; billing != nil && billing.MonthlyMinutesUsed != nil {
+		printStatus("Usage: %.1f min used", *billing.MonthlyMinutesUsed)
+		if billing.MonthlyMinutesLimit != nil {
+			printStatus(" / %.0f min limit", *billing.MonthlyMinutesLimit)
+		}
+		printStatus("\n")
+	}
+	return nil
 }
 
 func handleStatusErrorWithCredential(err error, jobID, credential string) error {
-	var apiErr *api.APIResponseError
-	if isAPIErr(err, &apiErr) {
-		if apiErr.ErrorCode() == api.ErrNotFound {
-			mapped := structuredExitError(1, fmt.Sprintf("job not found: %s", jobID), "CLI_ERROR", "JOB_NOT_FOUND", fmt.Sprintf("Check the job ID and retry: ttsbuddy status %s", jobID), false, 0)
-			mapped.serverCode = api.ErrNotFound
-			mapped.action = statusAction(jobID)
-			return mapped
-		}
-		mapped := classifyAPIErrorWithCredential(err, apiErr.StatusCode, "", credential)
-		if mapped.reason == "RATE_LIMITED" || mapped.reason == "SERVICE_ERROR" {
-			mapped.nextAction = fmt.Sprintf("Wait for the provided retry delay or bounded backoff, then retry: ttsbuddy status %s", jobID)
-		}
-		if mapped.action == nil {
-			mapped.action = statusAction(jobID)
-		}
-		return mapped
+	return jobRequestError(err, 0, jobID, credential, false)
+}
+
+func jobRequestError(err error, status int, id, credential string, download bool) error {
+	command, action := "status "+id, statusAction
+	if download {
+		command, action = "download "+id, retryDownload
 	}
-	mapped := structuredExitError(1, "checking job status failed", "CLI_ERROR", "TRANSPORT_ERROR", fmt.Sprintf("Retry: ttsbuddy status %s", jobID), true, 0)
-	mapped.action = statusAction(jobID)
-	return mapped
+	var remote *api.APIResponseError
+	var e *exitError
+	switch {
+	case (download && !errors.As(err, &remote)) || (!download && !isAPIErr(err, &remote)):
+		e = cliError(1, "checking job status failed", "TRANSPORT_ERROR", "Retry: ttsbuddy "+command, true)
+	case remote.ErrorCode() == api.ErrNotFound:
+		e = cliError(1, "job not found: "+id, "JOB_NOT_FOUND", "Check the job ID and retry: ttsbuddy "+command, false)
+		e.serverCode = api.ErrNotFound
+	default:
+		if !download {
+			status = remote.StatusCode
+		}
+		e = classifyAPIErrorWithCredential(err, status, "", credential)
+		if download && !e.retryable {
+			return e
+		}
+		if !download && (e.reason == "RATE_LIMITED" || e.reason == "SERVICE_ERROR") {
+			e.nextAction = "Wait for the provided retry delay or bounded backoff, then retry: ttsbuddy " + command
+		}
+	}
+	if e.action == nil {
+		e.action = action(id)
+	}
+	return e
 }
 
-func isAPIErr(err error, target **api.APIResponseError) bool {
-	return err != nil && asAPIErr(err, target)
-}
-
+func isAPIErr(err error, target **api.APIResponseError) bool { return asAPIErr(err, target) }
 func asAPIErr(err error, target **api.APIResponseError) bool {
-	type unwrapper interface{ Unwrap() error }
-	if e, ok := err.(*api.APIResponseError); ok {
-		*target = e
-		return true
-	}
-	if u, ok := err.(unwrapper); ok {
-		return asAPIErr(u.Unwrap(), target)
+	for ; err != nil; err = errors.Unwrap(err) {
+		if e, ok := err.(*api.APIResponseError); ok {
+			*target = e
+			return true
+		}
 	}
 	return false
 }
 
 func unknownJobStatus(jobID string) *exitError {
 	if jobID == "" {
-		return structuredExitError(1, "unknown status returned by API", "CLI_ERROR", "INVALID_RESPONSE", "Check the original request before submitting again.", false, 0)
+		return cliError(1, "unknown status returned by API", "INVALID_RESPONSE", "Check the original request before submitting again.", false)
 	}
-	mapped := structuredExitError(1, fmt.Sprintf("Job %s: unknown status returned by API", jobID), "CLI_ERROR", "INVALID_RESPONSE", fmt.Sprintf("Retry: ttsbuddy status %s", jobID), true, 0)
-	mapped.action = statusAction(jobID)
-	return mapped
+	return invalidJobResponse("Job "+jobID+": unknown status returned by API", "status "+jobID).withJobAction(statusAction(jobID))
 }

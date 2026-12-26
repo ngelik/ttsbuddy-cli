@@ -29,7 +29,7 @@ func configPermissionExit(err error) *exitError {
 		return nil
 	}
 	next := "Fix: " + configPermissionFix(permissionErr) + "; then rerun: ttsbuddy doctor --json"
-	mapped := structuredExitError(1, permissionErr.Error()+". "+next, "CLI_ERROR", configDirPermissionsReason, next, false, 0)
+	mapped := cliError(1, permissionErr.Error()+". "+next, configDirPermissionsReason, next, false)
 	mapped.action = configPermissionAction(permissionErr)
 	payload := structuredErrorPayload(mapped)
 	payload.Error.Details = configPermissionDetails(permissionErr)
@@ -48,5 +48,5 @@ func checkEmailConfigDirectory() error {
 	if mapped := configPermissionExit(err); mapped != nil {
 		return mapped
 	}
-	return structuredExitError(1, "authentication config directory cannot be used", "CLI_ERROR", "INVALID_CONFIGURATION", "Inspect the config directory with ttsbuddy doctor --json.", false, 0)
+	return cliError(1, "authentication config directory cannot be used", "INVALID_CONFIGURATION", "Inspect the config directory with ttsbuddy doctor --json.", false)
 }

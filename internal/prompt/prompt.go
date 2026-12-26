@@ -11,6 +11,8 @@ import (
 	"golang.org/x/term"
 )
 
+var errInputTooLong = errors.New("input is too long")
+
 type Prompter struct {
 	in           io.Reader
 	out          io.Writer
@@ -19,87 +21,65 @@ type Prompter struct {
 	isTerminal   func(int) bool
 }
 
-var errInputTooLong = errors.New("input is too long")
+func New(in io.Reader, out io.Writer) *Prompter {
+	return &Prompter{in, out, bufio.NewReader(in), term.ReadPassword, term.IsTerminal}
+}
 
-// readBoundedLine reads at most maxBytes of content plus the terminating
-// newline. It stops as soon as the limit is exceeded so unterminated input
-// cannot be accumulated without bound.
 func readBoundedLine(reader *bufio.Reader, maxBytes int) (string, error) {
-	var value []byte
+	var line strings.Builder
 	for {
-		fragment, err := reader.ReadSlice('\n')
-		value = append(value, fragment...)
-		if len(value) > maxBytes+1 {
+		part, err := reader.ReadSlice('\n')
+		if line.Len()+len(part) > maxBytes+1 {
 			return "", errInputTooLong
 		}
+		line.Write(part)
 		if err == nil {
-			return string(value), nil
+			return line.String(), nil
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
 		if errors.Is(err, io.EOF) {
-			return string(value), io.EOF
+			return line.String(), io.EOF
 		}
 		return "", err
 	}
 }
 
-func New(in io.Reader, out io.Writer) *Prompter {
-	p := &Prompter{in: in, out: out, reader: bufio.NewReader(in), isTerminal: term.IsTerminal}
-	p.readPassword = term.ReadPassword
-	return p
+func (p *Prompter) RequiredLine(label string, limit int) (string, error) {
+	return p.read(label, limit, false)
 }
-
-func (p *Prompter) RequiredLine(label string, maxBytes int) (string, error) {
-	if maxBytes <= 0 {
+func (p *Prompter) Secret(label string, limit int) (string, error) {
+	return p.read(label, limit, true)
+}
+func (p *Prompter) read(label string, limit int, secret bool) (string, error) {
+	if limit <= 0 {
 		return "", errors.New("invalid input limit")
 	}
 	_, _ = fmt.Fprint(p.out, label)
-	line, err := readBoundedLine(p.reader, maxBytes)
-	if errors.Is(err, errInputTooLong) {
-		return "", errInputTooLong
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", errors.New("unable to read input")
-	}
-	value := strings.TrimSpace(line)
-	if value == "" {
-		return "", errors.New("input is required")
-	}
-	if len([]byte(value)) > maxBytes {
-		return "", errors.New("input is too long")
-	}
-	return value, nil
-}
-
-func (p *Prompter) Secret(label string, maxBytes int) (string, error) {
-	if maxBytes <= 0 {
-		return "", errors.New("invalid input limit")
-	}
-	_, _ = fmt.Fprint(p.out, label)
-	var raw []byte
+	var line string
 	var err error
-	if file, ok := p.in.(*os.File); ok && p.isTerminal(int(file.Fd())) {
-		raw, err = p.readPassword(int(file.Fd()))
+	if f, ok := p.in.(*os.File); secret && ok && p.isTerminal(int(f.Fd())) {
+		var data []byte
+		data, err = p.readPassword(int(f.Fd()))
 		_, _ = fmt.Fprintln(p.out)
+		line = string(data)
 	} else {
-		var line string
-		line, err = readBoundedLine(p.reader, maxBytes)
-		raw = []byte(line)
+		line, err = readBoundedLine(p.reader, limit)
 	}
-	if errors.Is(err, errInputTooLong) {
+	line = strings.TrimSpace(line)
+	switch {
+	case errors.Is(err, errInputTooLong):
+		return "", errInputTooLong
+	case err != nil && !errors.Is(err, io.EOF):
+		if secret {
+			return "", errors.New("unable to read secret")
+		}
+		return "", errors.New("unable to read input")
+	case line == "":
+		return "", errors.New("input is required")
+	case len(line) > limit:
 		return "", errInputTooLong
 	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", errors.New("unable to read secret")
-	}
-	value := strings.TrimSpace(string(raw))
-	if value == "" {
-		return "", errors.New("input is required")
-	}
-	if len([]byte(value)) > maxBytes {
-		return "", errors.New("input is too long")
-	}
-	return value, nil
+	return line, nil
 }

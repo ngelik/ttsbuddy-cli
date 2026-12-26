@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -46,37 +47,35 @@ type Client struct {
 }
 
 func New(cfg Config) (*Client, error) {
-	if strings.TrimSpace(cfg.ClientID) == "" {
+	id := strings.TrimSpace(cfg.ClientID)
+	if id == "" {
 		return nil, errors.New("browser authentication is not configured: missing Clerk OAuth client ID")
 	}
-	issuer, err := url.Parse(strings.TrimSpace(cfg.IssuerURL))
-	if err != nil || issuer.Scheme == "" || issuer.Host == "" || issuer.User != nil || issuer.RawQuery != "" || issuer.Fragment != "" || (issuer.Path != "" && issuer.Path != "/") {
+	u, err := url.Parse(strings.TrimSpace(cfg.IssuerURL))
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Path != "" && u.Path != "/") {
 		return nil, errors.New("invalid Clerk OAuth issuer")
 	}
-	if issuer.Scheme != "https" {
-		ip := net.ParseIP(issuer.Hostname())
-		if !cfg.AllowCustomIssuer || issuer.Scheme != "http" || ip == nil || !ip.IsLoopback() {
-			return nil, errors.New("clerk OAuth issuer must use HTTPS")
-		}
+	localHTTP := cfg.AllowCustomIssuer && u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()
+	if u.Scheme != "https" && !localHTTP {
+		return nil, errors.New("clerk OAuth issuer must use HTTPS")
 	}
-	issuer.Path = ""
-	openBrowser := cfg.OpenBrowser
-	if openBrowser == nil {
-		openBrowser = systemOpenBrowser
+	u.Path = ""
+	if cfg.OpenBrowser == nil {
+		cfg.OpenBrowser = systemOpenBrowser
 	}
-	output := cfg.Output
-	if output == nil {
-		output = io.Discard
+	if cfg.Output == nil {
+		cfg.Output = io.Discard
 	}
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("OAuth redirect refused") }}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("OAuth redirect refused")
+		}}
 	}
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = defaultTimeout
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = defaultTimeout
 	}
-	return &Client{issuer: issuer, clientID: strings.TrimSpace(cfg.ClientID), openBrowser: openBrowser, output: output, httpClient: httpClient, timeout: timeout}, nil
+	return &Client{u, id, cfg.OpenBrowser, cfg.Output, cfg.HTTPClient, cfg.Timeout}, nil
 }
 
 type callbackResult struct {
@@ -86,10 +85,10 @@ type callbackResult struct {
 
 func (c *Client) Run(ctx context.Context) (string, error) {
 	state, err := randomValue()
-	if err != nil {
-		return "", errors.New("starting browser authentication")
+	var verifier string
+	if err == nil {
+		verifier, err = randomValue()
 	}
-	verifier, err := randomValue()
 	if err != nil {
 		return "", errors.New("starting browser authentication")
 	}
@@ -104,40 +103,35 @@ func (c *Client) Run(ctx context.Context) (string, error) {
 	redirectURI := "http://" + listener.Addr().String() + callbackPath
 	resultCh := make(chan callbackResult, 1)
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: callbackHandler(state, resultCh)}
-	serveDone := make(chan struct{})
-	go func() { _ = server.Serve(listener); close(serveDone) }()
+	var serving sync.WaitGroup
+	serving.Go(func() { _ = server.Serve(listener) })
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
-		<-serveDone
+		serving.Wait()
 	}()
 
 	authorizeURL := *c.issuer
 	authorizeURL.Path = "/oauth/authorize"
-	query := authorizeURL.Query()
-	query.Set("client_id", c.clientID)
-	query.Set("response_type", "code")
-	query.Set("redirect_uri", redirectURI)
-	query.Set("scope", "profile")
-	query.Set("state", state)
-	query.Set("code_challenge", challenge)
-	query.Set("code_challenge_method", "S256")
-	authorizeURL.RawQuery = query.Encode()
-	if err := c.openBrowser(authorizeURL.String()); err != nil {
-		_, _ = fmt.Fprintf(c.output, "Could not open a browser. Open this URL to continue:\n%s\n", authorizeURL.String())
+	authorizeURL.RawQuery = url.Values{
+		"client_id": {c.clientID}, "response_type": {"code"}, "redirect_uri": {redirectURI},
+		"scope": {"profile"}, "state": {state}, "code_challenge": {challenge}, "code_challenge_method": {"S256"},
+	}.Encode()
+	if link := authorizeURL.String(); c.openBrowser(link) != nil {
+		_, _ = fmt.Fprintf(c.output, "Could not open a browser. Open this URL to continue:\n%s\n", link)
 	}
 
-	flowCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	select {
 	case result := <-resultCh:
 		if result.denied {
 			return "", errors.New("browser sign-in was denied")
 		}
-		return c.exchangeCode(flowCtx, result.code, verifier, redirectURI)
-	case <-flowCtx.Done():
-		if errors.Is(flowCtx.Err(), context.DeadlineExceeded) {
+		return c.exchangeCode(ctx, result.code, verifier, redirectURI)
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", errors.New("browser sign-in timed out")
 		}
 		return "", errors.New("browser sign-in canceled")
@@ -151,27 +145,23 @@ func callbackHandler(expectedState string, resultCh chan<- callbackResult) http.
 			http.NotFound(w, r)
 			return
 		}
-		state := r.URL.Query().Get("state")
-		if len(state) != len(expectedState) || subtle.ConstantTimeCompare([]byte(state), []byte(expectedState)) != 1 {
+		q := r.URL.Query()
+		result := callbackResult{code: q.Get("code"), denied: q.Get("error") != ""}
+		if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(expectedState)) != 1 ||
+			(result.code == "" && !result.denied) {
 			http.Error(w, "Invalid sign-in callback.", http.StatusBadRequest)
 			return
 		}
-		result := callbackResult{code: r.URL.Query().Get("code"), denied: r.URL.Query().Get("error") != ""}
-		if result.code == "" && !result.denied {
-			http.Error(w, "Invalid sign-in callback.", http.StatusBadRequest)
-			return
+		if !accepted.Swap(true) {
+			select {
+			case resultCh <- result:
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				_, _ = io.WriteString(w, "TTS Buddy CLI sign-in received. You can close this window.\n")
+				return
+			default:
+			}
 		}
-		if !accepted.CompareAndSwap(false, true) {
-			http.Error(w, "Sign-in callback already received.", http.StatusConflict)
-			return
-		}
-		select {
-		case resultCh <- result:
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = io.WriteString(w, "TTS Buddy CLI sign-in received. You can close this window.\n")
-		default:
-			http.Error(w, "Sign-in callback already received.", http.StatusConflict)
-		}
+		http.Error(w, "Sign-in callback already received.", http.StatusConflict)
 	})
 }
 
@@ -186,27 +176,26 @@ func (c *Client) exchangeCode(ctx context.Context, code, verifier, redirectURI s
 		"redirect_uri":  {redirectURI},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL.String(), strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", errors.New("exchanging browser authorization")
+	var resp *http.Response
+	if err == nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err = c.httpClient.Do(req)
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return "", errors.New("exchanging browser authorization")
 	}
 	defer func() { _ = resp.Body.Close() }()
-	limited := io.LimitReader(resp.Body, maxTokenResponse+1)
-	body, readErr := io.ReadAll(limited)
-	if readErr != nil || len(body) > maxTokenResponse || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponse+1))
+	if readErr != nil || len(body) > maxTokenResponse || resp.StatusCode/100 != 2 {
 		return "", errors.New("browser authorization exchange failed")
 	}
-	var tokenResponse struct {
+	var token struct {
 		AccessToken string `json:"access_token"`
 	}
-	if json.Unmarshal(body, &tokenResponse) != nil || tokenResponse.AccessToken == "" {
+	if json.Unmarshal(body, &token) != nil || token.AccessToken == "" {
 		return "", errors.New("browser authorization exchange returned an invalid response")
 	}
-	return tokenResponse.AccessToken, nil
+	return token.AccessToken, nil
 }
 
 func randomValue() (string, error) {
@@ -218,15 +207,12 @@ func randomValue() (string, error) {
 }
 
 func systemOpenBrowser(rawURL string) error {
-	var command string
-	var args []string
-	switch runtime.GOOS {
-	case "darwin":
-		command, args = "open", []string{rawURL}
-	case "windows":
-		command, args = "rundll32", []string{"url.dll,FileProtocolHandler", rawURL}
-	default:
-		command, args = "xdg-open", []string{rawURL}
+	if runtime.GOOS == "windows" {
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL).Start()
 	}
-	return exec.Command(command, args...).Start()
+	opener := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		opener = "open"
+	}
+	return exec.Command(opener, rawURL).Start()
 }

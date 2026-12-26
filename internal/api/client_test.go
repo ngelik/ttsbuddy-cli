@@ -27,6 +27,10 @@ func TestParseRetryAfterFormsAndInvalidValues(t *testing.T) {
 	}{
 		{name: "delta", value: "12", want: 12, ok: true},
 		{name: "zero", value: "0", want: 0, ok: true},
+		{name: "padded", value: " 0012 ", want: 12, ok: true},
+		{name: "plus sign", value: "+12", ok: false},
+		{name: "negative zero", value: "-0", ok: false},
+		{name: "int overflow", value: "9223372036854775808", ok: false},
 		{name: "date", value: now.Add(5 * time.Second).Format(http.TimeFormat), want: 5, ok: true},
 		{name: "negative", value: "-1", ok: false},
 		{name: "malformed", value: "later", ok: false},

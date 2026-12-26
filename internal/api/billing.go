@@ -1,14 +1,13 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -93,147 +92,132 @@ type BillingHTTPError struct {
 }
 
 func (e *BillingHTTPError) Error() string {
+	msg := fmt.Sprintf("billing API error %d", e.StatusCode)
 	if e.Reason != "" {
-		return fmt.Sprintf("billing API error %d: %s", e.StatusCode, e.Reason)
+		msg += ": " + e.Reason
 	}
-	return fmt.Sprintf("billing API error %d", e.StatusCode)
+	return msg
 }
 
 func (c *Client) billingBaseURL() (string, error) {
-	u, err := url.Parse(c.apiURL)
-	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", &BillingValidationError{Kind: "INVALID_CONFIGURATION"}
+	u := accessURL(c.apiURL)
+	invalid := &BillingValidationError{"INVALID_CONFIGURATION"}
+	if u == nil {
+		return "", invalid
 	}
-	p := strings.TrimRight(u.Path, "/")
-	if strings.HasSuffix(p, "/v1/agent-billing") {
-		// already points at the billing resource
-	} else if strings.HasSuffix(p, "/v1/agent-tts") {
-		p = strings.TrimSuffix(p, "/v1/agent-tts")
-		p += "/v1/agent-billing"
-	} else if strings.HasSuffix(p, "/functions/v1/agent-tts") {
-		p = strings.TrimSuffix(p, "/functions/v1/agent-tts")
-		p += "/functions/v1/agent-billing"
-	} else {
-		return "", &BillingValidationError{Kind: "INVALID_CONFIGURATION"}
+	const resource = "/v1/agent-billing"
+	u.Path = strings.TrimRight(u.Path, "/")
+	if prefix, ok := strings.CutSuffix(u.Path, "/v1/agent-tts"); ok {
+		u.Path = prefix + resource
+	} else if !strings.HasSuffix(u.Path, resource) {
+		return "", invalid
 	}
-	u.Path = strings.TrimRight(p, "/")
-	u.RawQuery = ""
-	u.Fragment = ""
 	return strings.TrimRight(u.String(), "/"), nil
 }
+
+func invalidBillingResponse() error { return &BillingValidationError{"INVALID_BILLING_RESPONSE"} }
 
 func (c *Client) doBilling(ctx context.Context, method, path string, body any) ([]byte, int, error) {
 	base, err := c.billingBaseURL()
 	if err != nil {
 		return nil, 0, err
 	}
-	var reader io.Reader
-	if body != nil {
-		encoded, marshalErr := json.Marshal(body)
-		if marshalErr != nil {
-			return nil, 0, &BillingValidationError{Kind: "INVALID_BILLING_REQUEST"}
-		}
-		reader = bytes.NewReader(encoded)
+	reader, err := jsonBody(body)
+	if err != nil {
+		return nil, 0, &BillingValidationError{"INVALID_BILLING_REQUEST"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, base+path, reader)
+
+	req, err := bearerRequest(ctx, method, base+path, reader, c.apiKey, c.version)
 	if err != nil {
-		return nil, 0, &BillingValidationError{Kind: "INVALID_CONFIGURATION"}
-	}
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	req.Header.Set("User-Agent", "ttsbuddy-cli/"+c.version)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		return nil, 0, &BillingValidationError{"INVALID_CONFIGURATION"}
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, 0, &BillingTransportError{}
 	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
-	if err != nil {
-		return nil, resp.StatusCode, &BillingTransportError{}
+	defer closeBody(resp.Body)
+	status := resp.StatusCode
+	data, err := readBounded(resp.Body, maxResponseSize)
+	switch {
+	case err != nil:
+		return nil, status, &BillingTransportError{}
+	case len(data) > maxResponseSize:
+		return nil, status, invalidBillingResponse()
+	case status/100 == 2:
+		return data, status, nil
 	}
-	if len(data) > maxResponseSize {
-		return nil, resp.StatusCode, &BillingValidationError{Kind: "INVALID_BILLING_RESPONSE"}
+	var payload struct {
+		Reason string
+		Action *BillingAction
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var payload struct {
-			Reason string         `json:"reason"`
-			Action *BillingAction `json:"action"`
-		}
-		if json.Unmarshal(data, &payload) != nil {
-			return nil, resp.StatusCode, &BillingValidationError{Kind: "INVALID_BILLING_RESPONSE"}
-		}
-		return nil, resp.StatusCode, &BillingHTTPError{StatusCode: resp.StatusCode, Reason: BillingReason(payload.Reason), Action: SanitizeBillingAction(payload.Action, c.apiURL, payload.Reason)}
+	if json.Unmarshal(data, &payload) != nil {
+		return nil, status, invalidBillingResponse()
 	}
-	return data, resp.StatusCode, nil
+	action := SanitizeBillingAction(payload.Action, c.apiURL, payload.Reason)
+	return nil, status, &BillingHTTPError{status, BillingReason(payload.Reason), action}
 }
 
 func decodeBilling[T any](data []byte, target *T, baseURL string) error {
-	if err := json.Unmarshal(data, target); err != nil {
-		return &BillingValidationError{Kind: "INVALID_BILLING_RESPONSE"}
+	if json.Unmarshal(data, target) != nil {
+		return invalidBillingResponse()
 	}
-	return validateBillingResponse(any(target), baseURL)
+	return validateBillingResponse(target, baseURL)
+}
+
+func requestBilling[T any](ctx context.Context, c *Client, path string, body any) (*T, int, error) {
+	method := http.MethodGet
+	if body != nil {
+		method = http.MethodPost
+	}
+	data, status, err := c.doBilling(ctx, method, path, body)
+	if err != nil {
+		return nil, status, err
+	}
+	out := new(T)
+	return out, status, decodeBilling(data, out, c.apiURL)
 }
 
 func (c *Client) BillingPlans(ctx context.Context) (*BillingPlansResponse, int, error) {
-	data, status, err := c.doBilling(ctx, http.MethodGet, "/plans", nil)
-	if err != nil {
-		return nil, status, err
-	}
-	var out BillingPlansResponse
-	return &out, status, decodeBilling(data, &out, c.apiURL)
+	return requestBilling[BillingPlansResponse](ctx, c, "/plans", nil)
 }
-func (c *Client) BillingStatus(ctx context.Context, operationID string) (*BillingStatusResponse, *BillingOperationView, int, error) {
-	if operationID != "" {
-		if !ValidBillingID(operationID) {
-			return nil, nil, 0, &BillingValidationError{Kind: "INVALID_OPERATION"}
-		}
-		data, status, err := c.doBilling(ctx, http.MethodGet, "/operations/"+url.PathEscape(operationID), nil)
-		if err != nil {
-			return nil, nil, status, err
-		}
-		var out BillingOperationView
-		err = decodeBilling(data, &out, c.apiURL)
-		if err == nil && !strings.EqualFold(out.OperationID, operationID) {
-			err = &BillingValidationError{Kind: "INVALID_BILLING_RESPONSE"}
-		}
-		return nil, &out, status, err
+
+func (c *Client) BillingStatus(ctx context.Context, id string) (
+	*BillingStatusResponse, *BillingOperationView, int, error) {
+	if id == "" {
+		account, status, err := requestBilling[BillingStatusResponse](ctx, c, "/status", nil)
+		return account, nil, status, err
 	}
-	data, status, err := c.doBilling(ctx, http.MethodGet, "/status", nil)
-	if err != nil {
-		return nil, nil, status, err
-	}
-	var out BillingStatusResponse
-	return &out, nil, status, decodeBilling(data, &out, c.apiURL)
+	op, status, err := c.billingOperation(ctx, id, false)
+	return nil, op, status, err
 }
+
 func (c *Client) BillingQuote(ctx context.Context, plan string) (*BillingOperationView, int, error) {
-	if plan != "pro" && plan != "ultimate" {
-		return nil, 0, &BillingValidationError{Kind: "INVALID_PLAN"}
+	if !ValidBillingPlan(plan) {
+		return nil, 0, &BillingValidationError{"INVALID_PLAN"}
 	}
-	data, status, err := c.doBilling(ctx, http.MethodPost, "/quotes", map[string]string{"plan": plan})
-	if err != nil {
-		return nil, status, err
-	}
-	var out BillingOperationView
-	return &out, status, decodeBilling(data, &out, c.apiURL)
+	return requestBilling[BillingOperationView](ctx, c, "/quotes", map[string]string{"plan": plan})
 }
-func (c *Client) BillingUpgrade(ctx context.Context, operationID string) (*BillingOperationView, int, error) {
-	if !ValidBillingID(operationID) {
-		return nil, 0, &BillingValidationError{Kind: "INVALID_QUOTE"}
+
+func (c *Client) BillingUpgrade(ctx context.Context, id string) (*BillingOperationView, int, error) {
+	return c.billingOperation(ctx, id, true)
+}
+
+func (c *Client) billingOperation(ctx context.Context, id string, execute bool) (*BillingOperationView, int, error) {
+	suffix, invalid := "", "INVALID_OPERATION"
+	var body any
+	if execute {
+		suffix, invalid, body = "/execute", "INVALID_QUOTE", struct{}{}
 	}
-	data, status, err := c.doBilling(ctx, http.MethodPost, "/operations/"+url.PathEscape(operationID)+"/execute", map[string]any{})
-	if err != nil {
-		return nil, status, err
+	if !ValidBillingID(id) {
+		return nil, 0, &BillingValidationError{invalid}
 	}
-	var out BillingOperationView
-	err = decodeBilling(data, &out, c.apiURL)
-	if err == nil && !strings.EqualFold(out.OperationID, operationID) {
-		err = &BillingValidationError{Kind: "INVALID_BILLING_RESPONSE"}
+	op, status, err := requestBilling[BillingOperationView](ctx, c, "/operations/"+id+suffix, body)
+	if err == nil && !strings.EqualFold(op.OperationID, id) {
+		err = invalidBillingResponse()
 	}
-	return &out, status, err
+	return op, status, err
 }
 
 // BillingValidationError contains only a fixed public category, never provider data.
@@ -245,203 +229,191 @@ type BillingTransportError struct{}
 
 func (e *BillingTransportError) Error() string { return "billing transport failed" }
 
-var billingIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var billingIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`)
 var billingCurrencyPattern = regexp.MustCompile(`^[a-zA-Z]{3}$`)
 var billingMonthPattern = regexp.MustCompile(`^\d{4}-(0[1-9]|1[0-2])$`)
 
 func ValidBillingID(value string) bool { return billingIDPattern.MatchString(value) }
-func oneOf(value string, allowed ...string) bool {
-	for _, candidate := range allowed {
-		if value == candidate {
-			return true
-		}
-	}
-	return false
-}
+
+func oneOf[T comparable](value T, allowed ...T) bool { return slices.Contains(allowed, value) }
+
+func ValidBillingPlan(plan string) bool { return oneOf(plan, "pro", "ultimate") }
+
+const BillingManualReview = "BILLING_MANUAL_REVIEW_REQUIRED"
+
 func BillingReason(reason string) string {
-	if oneOf(reason, "AGENT_BILLING_AUTH_REQUIRED", "AGENT_BILLING_NOT_ENABLED", "BILLING_RATE_LIMITED", "BILLING_UNAVAILABLE", "BILLING_AUTHORIZATION_REQUIRED", "PAYMENT_SETUP_REQUIRED", "PAYMENT_ACTION_REQUIRED", "PAYMENT_FAILED", "QUOTE_EXPIRED", "PAYMENT_OUTCOME_UNKNOWN", "ENTITLEMENT_SYNC_PENDING", "CURRENT_ENTITLEMENT_UNAVAILABLE", "BILLING_MANUAL_REVIEW_REQUIRED", "BILLING_PENDING") {
+	if oneOf(reason,
+		"AGENT_BILLING_AUTH_REQUIRED", "AGENT_BILLING_NOT_ENABLED", "BILLING_RATE_LIMITED", "BILLING_UNAVAILABLE",
+		"BILLING_AUTHORIZATION_REQUIRED", "PAYMENT_SETUP_REQUIRED", "PAYMENT_ACTION_REQUIRED", "PAYMENT_FAILED",
+		"QUOTE_EXPIRED", "PAYMENT_OUTCOME_UNKNOWN", "ENTITLEMENT_SYNC_PENDING", "CURRENT_ENTITLEMENT_UNAVAILABLE",
+		BillingManualReview, "BILLING_PENDING") {
 		return reason
 	}
 	return "BILLING_UNAVAILABLE"
 }
 
-// Accept only the fixed owner page and a registration UUID; discard unrelated
-// query data rather than allowing credentials or provider URLs into output.
+// No credentials, fragments, encoded paths or additional query parameters.
+func billingLink(raw, key string) (*url.URL, string) {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Fragment != "" || u.RawPath != "" {
+		return nil, ""
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q) > 1 || len(q) == 1 && (len(q[key]) != 1 || q.Get(key) == "") {
+		return nil, ""
+	}
+	return u, q.Get(key)
+}
+
 func safeBillingOwnerURL(raw, base string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Fragment != "" || u.Path != "/agent/billing" || u.RawPath != "" {
+	u, id := billingLink(raw, "registration")
+	if u == nil || u.Path != "/agent/billing" || !ValidBillingID(id) {
 		return ""
 	}
-	official := u.Scheme == "https" && (u.Host == "www.ttsbuddy.com" || u.Host == "ttsbuddy.com")
-	same := sameOrigin(u, apiOrigin(base)) && (u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname())))
-	if !official && !same {
+	official := u.Scheme == "https" && oneOf(u.Host, "www.ttsbuddy.com", "ttsbuddy.com")
+	trusted := u.Scheme == "https" || u.Scheme == "http" && isLoopbackHost(u.Hostname())
+	if !official && (!trusted || !sameOrigin(u, apiOrigin(base))) {
 		return ""
 	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil || len(q) != 1 || len(q["registration"]) != 1 || !ValidBillingID(q.Get("registration")) {
-		return ""
-	}
-	u.RawQuery = url.Values{"registration": {q.Get("registration")}}.Encode()
+	u.RawQuery = "registration=" + id
 	return u.String()
 }
 
-// Hosted invoice URLs are intentional owner payment handoffs. They are never
-// accepted as account authorization destinations or followed by the CLI.
+var invoicePath = regexp.MustCompile(`^/i/[A-Za-z0-9_/-]+$`)
+
 func safeBillingInvoiceURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host != "invoice.stripe.com" || u.User != nil || u.Fragment != "" || u.RawPath != "" || !regexp.MustCompile(`^/i/[A-Za-z0-9_/-]+$`).MatchString(u.Path) {
+	u, s := billingLink(raw, "s")
+	if u == nil || u.Scheme != "https" || u.Host != "invoice.stripe.com" || !invoicePath.MatchString(u.Path) {
 		return ""
 	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return ""
-	}
-	if len(q) != 0 && (len(q) != 1 || len(q["s"]) != 1 || q.Get("s") != "ap") {
+	if !oneOf(s, "", "ap") {
 		return ""
 	}
 	return u.String()
 }
 
-// Manual review links are data for a human; the CLI never opens or sends mail.
 func billingSupportOperation(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "mailto" || u.Opaque != "support@ttsbuddy.com" || u.Host != "" || u.Path != "" || u.User != nil || u.Fragment != "" {
+	u, subject := billingLink(raw, "subject")
+	if u == nil || u.Scheme != "mailto" || u.Opaque != "support@ttsbuddy.com" || u.Host != "" || u.Path != "" {
 		return ""
 	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil || len(q) != 1 || len(q["subject"]) != 1 {
-		return ""
+	id, ok := strings.CutPrefix(subject, "Billing operation ")
+	if ok && ValidBillingID(id) {
+		return id
 	}
-	subject := q.Get("subject")
-	if !strings.HasPrefix(subject, "Billing operation ") {
-		return ""
-	}
-	id := strings.TrimPrefix(subject, "Billing operation ")
-	if !ValidBillingID(id) {
-		return ""
-	}
-	return id
+	return ""
 }
 
 func BillingManualReviewAction(operationID string) *BillingAction {
 	if !ValidBillingID(operationID) {
 		return nil
 	}
-	return &BillingAction{Type: "contact_support", URL: "mailto:support@ttsbuddy.com?subject=Billing%20operation%20" + operationID}
+	return &BillingAction{Type: "contact_support",
+		URL: "mailto:support@ttsbuddy.com?subject=Billing%20operation%20" + operationID}
 }
 
 func SanitizeBillingAction(action *BillingAction, base string, reasons ...string) *BillingAction {
 	if action == nil {
 		return nil
 	}
+	if a := action.Argv; len(a) > 0 {
+		if action.Type != "billing_status" || action.URL != "" || len(a) != 5 || !ValidBillingID(a[4]) ||
+			!slices.Equal(a[:4], []string{"ttsbuddy", "billing", "status", "--operation"}) {
+			return nil
+		}
+		return &BillingAction{Type: action.Type, Argv: slices.Clone(a)}
+	}
+	raw := action.URL
 	switch action.Type {
 	case "contact_support":
-		if len(reasons) != 1 || reasons[0] != "BILLING_MANUAL_REVIEW_REQUIRED" || len(action.Argv) != 0 {
-			return nil
+		if len(reasons) == 1 && reasons[0] == BillingManualReview {
+			return BillingManualReviewAction(billingSupportOperation(raw))
 		}
-		return BillingManualReviewAction(billingSupportOperation(action.URL))
-	case "billing_status":
-		a := action.Argv
-		if action.URL != "" || len(a) != 5 || a[0] != "ttsbuddy" || a[1] != "billing" || a[2] != "status" || a[3] != "--operation" || !ValidBillingID(a[4]) {
-			return nil
+	case "payment_action_required", "owner_billing_authorization":
+		safe := safeBillingOwnerURL(raw, base)
+		if safe == "" && action.Type == "payment_action_required" {
+			safe = safeBillingInvoiceURL(raw)
 		}
-		return &BillingAction{Type: "billing_status", Argv: []string{"ttsbuddy", "billing", "status", "--operation", a[4]}}
-	case "owner_billing_authorization", "payment_action_required":
-		if action.Type == "payment_action_required" && len(action.Argv) == 0 {
-			if safe := safeBillingInvoiceURL(action.URL); safe != "" {
-				return &BillingAction{Type: action.Type, URL: safe}
-			}
-		}
-		if len(action.Argv) != 0 {
-			return nil
-		}
-		if safe := safeBillingOwnerURL(action.URL, base); safe != "" {
+		if safe != "" {
 			return &BillingAction{Type: action.Type, URL: safe}
 		}
 	}
 	return nil
 }
 
+func validBillingTerms(currency, interval, tax string) bool {
+	return interval == "month" && billingCurrencyPattern.MatchString(currency) &&
+		oneOf(tax, "inclusive", "exclusive", "unspecified")
+}
+
 func validBillingDate(value string) bool {
 	_, err := time.Parse(time.RFC3339, value)
 	return err == nil
 }
+
+// An empty value retains the API reason. Only listed states are accepted.
+var billingStates = map[string]string{
+	"quoted": "", "processing": "", "syncing": "", "cancelled": "", "unknown": "",
+	"requires_action": "PAYMENT_ACTION_REQUIRED",
+	"payment_pending": "PAYMENT_ACTION_REQUIRED",
+	"failed":          "PAYMENT_FAILED",
+	"expired":         "QUOTE_EXPIRED",
+	"succeeded":       "CURRENT_ENTITLEMENT_UNAVAILABLE",
+}
+
 func validateBillingOperation(v *BillingOperationView, base string) bool {
-	if !ValidBillingID(v.OperationID) || !oneOf(v.State, "quoted", "processing", "requires_action", "payment_pending", "syncing", "succeeded", "failed", "expired", "cancelled", "unknown") || !oneOf(v.TargetPlan, "pro", "ultimate") || (v.EntitlementReady && v.State != "succeeded") {
+	fallback, known := billingStates[v.State]
+	if !known || !ValidBillingID(v.OperationID) || !ValidBillingPlan(v.TargetPlan) ||
+		v.EntitlementReady && (v.State != "succeeded" || v.Reason == BillingManualReview) {
 		return false
 	}
-	if v.Reason != "" {
+	// A manual review overrides even a historical success.
+	if !v.EntitlementReady && fallback != "" && v.Reason != BillingManualReview {
+		v.Reason = fallback
+	} else if v.Reason != "" {
 		v.Reason = BillingReason(v.Reason)
 	}
-	if v.Reason == "BILLING_MANUAL_REVIEW_REQUIRED" {
-		if v.EntitlementReady {
-			return false
-		}
-	} else {
-		switch v.State {
-		case "succeeded":
-			if !v.EntitlementReady {
-				v.Reason = "CURRENT_ENTITLEMENT_UNAVAILABLE"
-			}
-		case "requires_action", "payment_pending":
-			v.Reason = "PAYMENT_ACTION_REQUIRED"
-		case "failed":
-			v.Reason = "PAYMENT_FAILED"
-		case "expired":
-			v.Reason = "QUOTE_EXPIRED"
-		}
-	}
 	v.Action = SanitizeBillingAction(v.Action, base, v.Reason)
-	if v.Action != nil && v.Action.Type == "contact_support" && !strings.EqualFold(billingSupportOperation(v.Action.URL), v.OperationID) {
-		v.Action = nil
-	}
-	if v.Action != nil && v.Action.Type == "billing_status" && !strings.EqualFold(v.Action.Argv[4], v.OperationID) {
-		v.Action = nil
-	}
-	if q := v.Quote; q != nil {
-		if !validBillingDate(q.ExpiresAt) || !billingCurrencyPattern.MatchString(q.Currency) || q.Interval != "month" || !oneOf(q.TaxBehavior, "inclusive", "exclusive", "unspecified") {
-			return false
+	if a := v.Action; a != nil {
+		if a.Type == "contact_support" && !strings.EqualFold(billingSupportOperation(a.URL), v.OperationID) ||
+			a.Type == "billing_status" && !strings.EqualFold(a.Argv[4], v.OperationID) {
+			v.Action = nil
 		}
 	}
-	return true
+	q := v.Quote
+	return q == nil || validBillingDate(q.ExpiresAt) && validBillingTerms(q.Currency, q.Interval, q.TaxBehavior)
 }
+
 func validateBillingResponse(value any, base string) error {
-	valid := true
+	var valid bool
 	switch v := value.(type) {
 	case *BillingOperationView:
 		valid = validateBillingOperation(v, base)
 	case *BillingPlansResponse:
-		if v.Plans == nil {
-			valid = false
-		}
+		valid = v.Plans != nil
 		for i := range v.Plans {
 			p := &v.Plans[i]
-			if !oneOf(p.Name, "pro", "ultimate") || !billingCurrencyPattern.MatchString(p.Currency) || p.Interval != "month" || !oneOf(p.TaxBehavior, "inclusive", "exclusive", "unspecified") {
-				valid = false
-			}
-			// Display labels are canonical, not arbitrary provider text.
+			valid = valid && ValidBillingPlan(p.Name) && validBillingTerms(p.Currency, p.Interval, p.TaxBehavior)
+			// Never display the provider's label.
+			p.DisplayName = "Ultimate"
 			if p.Name == "pro" {
 				p.DisplayName = "Pro"
-			} else {
-				p.DisplayName = "Ultimate"
 			}
 		}
 	case *BillingStatusResponse:
-		valid = ValidBillingID(v.RegistrationID) && oneOf(v.Source.Tier, "free", "pro", "ultimate", "enterprise") && oneOf(v.Source.Status, "active", "trialing", "canceled", "past_due", "unpaid", "incomplete", "incomplete_expired", "paused", "unknown") && billingMonthPattern.MatchString(v.Usage.Month) && oneOf(v.Authorization.State, "awaiting_setup", "active", "reserved", "consumed", "revoked", "expired")
-		if v.Authorization.ExpiresAt != "" && !validBillingDate(v.Authorization.ExpiresAt) {
-			valid = false
-		}
-		v.Authorization.OwnerActionURL = safeBillingOwnerURL(v.Authorization.OwnerActionURL, base)
+		auth := &v.Authorization
+		valid = ValidBillingID(v.RegistrationID) && oneOf(v.Source.Tier, "free", "pro", "ultimate", "enterprise") &&
+			oneOf(v.Source.Status, "active", "trialing", "canceled", "past_due", "unpaid", "incomplete",
+				"incomplete_expired", "paused", "unknown") && billingMonthPattern.MatchString(v.Usage.Month) &&
+			oneOf(auth.State, "awaiting_setup", "active", "reserved", "consumed", "revoked", "expired") &&
+			(auth.ExpiresAt == "" || validBillingDate(auth.ExpiresAt))
+		auth.OwnerActionURL = safeBillingOwnerURL(auth.OwnerActionURL, base)
 		for i := range v.Operations {
-			if !validateBillingOperation(&v.Operations[i], base) {
-				valid = false
-			}
+			valid = validateBillingOperation(&v.Operations[i], base) && valid
 		}
-	default:
-		valid = false
 	}
 	if !valid {
-		return &BillingValidationError{Kind: "INVALID_BILLING_RESPONSE"}
+		return invalidBillingResponse()
 	}
 	return nil
 }

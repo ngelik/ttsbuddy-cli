@@ -1,9 +1,9 @@
 package api
 
 import (
-	_ "embed"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -70,80 +70,61 @@ func validateEnglishCatalogRows(rows []map[string]json.RawMessage) (englishCatal
 		publicToWire: make(map[string]string),
 	}
 	prefix, wireEngine := "", ""
-	seen := make(map[string]bool)
 	for _, row := range rows {
-		id := catalogRowID(row)
-		var name, gender, languageCode, localeCode, engine string
-		_ = json.Unmarshal(row["name"], &name)
-		_ = json.Unmarshal(row["gender"], &gender)
-		_ = json.Unmarshal(row["language_code"], &languageCode)
-		_ = json.Unmarshal(row["locale_code"], &localeCode)
-		_ = json.Unmarshal(row["engine"], &engine)
-		languageCode = strings.ToLower(strings.TrimSpace(languageCode))
-		localeCode = strings.ToLower(strings.TrimSpace(localeCode))
-		wireID := strings.TrimSpace(id)
-		id = strings.ToLower(wireID)
-		if languageCode == "en" && canonicalHostedStyleVoiceID(id) != "" {
+		wireID := strings.TrimSpace(catalogRowID(row))
+		id := strings.ToLower(wireID)
+		v := rowVoice(row)
+		en := v.LanguageCode == "en"
+		if en && canonicalHostedStyleVoiceID(id) != "" {
 			continue
 		}
-
+		locale, engine := normalizeFilterValue(v.LocaleCode), strings.TrimSpace(v.Engine)
+		gender := strings.TrimSpace(v.Gender)
 		if expected, neutral := englishVoicesByID[id]; neutral {
-			if languageCode != "en" || name != expected.Name ||
-				!strings.EqualFold(strings.TrimSpace(gender), expected.Gender) ||
-				localeCode != expected.LocaleCode || !strings.EqualFold(strings.TrimSpace(engine), "hosted") {
+			if !en || v.Name != expected.Name || !strings.EqualFold(gender, expected.Gender) ||
+				locale != expected.LocaleCode || !strings.EqualFold(engine, "hosted") {
 				return validation, fmt.Errorf("catalog contains mismatched english public metadata")
 			}
 			validation.count++
-			if seen[id] {
+			if _, seen := validation.publicToWire[id]; seen {
 				return validation, fmt.Errorf("catalog contains a duplicate english identity")
 			}
-			seen[id] = true
 			validation.neutralCount++
-			validation.publicToWire[id] = wireID
-			continue
+		} else {
+			current, suffix, ok := strings.Cut(id, ":")
+			spec, known := englishVoicesByWireSuffix[suffix]
+			if !en && !known {
+				continue
+			}
+			if !ok || strings.Contains(suffix, ":") || known && current == "" {
+				return validation, fmt.Errorf("catalog contains a malformed english identity")
+			}
+			if !known {
+				return validation, fmt.Errorf("catalog contains an unrelated english identity")
+			}
+			if !en || v.Name != spec.name || !strings.EqualFold(gender, spec.gender) || locale != spec.locale || engine == "" {
+				return validation, fmt.Errorf("catalog contains mismatched english wire metadata")
+			}
+			if prefix != "" && prefix != current {
+				return validation, fmt.Errorf("catalog mixes english wire identity prefixes")
+			}
+			engine = strings.ToLower(engine)
+			if wireEngine != "" && wireEngine != engine {
+				return validation, fmt.Errorf("catalog mixes english wire engines")
+			}
+			if current != engine {
+				return validation, fmt.Errorf("catalog english wire prefix does not match its engine")
+			}
+			prefix, wireEngine = current, engine
+			id = englishPublicID(spec)
+			if _, seen := validation.publicToWire[id]; seen {
+				return validation, fmt.Errorf("catalog contains a duplicate english identity")
+			}
+			validation.wireToPublic[wireID] = id
+			validation.wireCount++
+			validation.count++
 		}
-
-		_, suffix, hasColon := strings.Cut(id, ":")
-		possibleWire := hasColon && !strings.Contains(suffix, ":")
-		_, knownSuffix := englishVoicesByWireSuffix[suffix]
-		if languageCode != "en" && !knownSuffix {
-			continue
-		}
-		if !possibleWire {
-			return validation, fmt.Errorf("catalog contains a malformed english identity")
-		}
-		expected, knownSuffix := englishVoicesByWireSuffix[suffix]
-		if !knownSuffix {
-			return validation, fmt.Errorf("catalog contains an unrelated english identity")
-		}
-		currentPrefix := strings.TrimSuffix(id, ":"+suffix)
-		if currentPrefix == "" || strings.Contains(currentPrefix, ":") {
-			return validation, fmt.Errorf("catalog contains a malformed english identity")
-		}
-		if name != expected.name || !strings.EqualFold(strings.TrimSpace(gender), expected.gender) ||
-			languageCode != "en" || localeCode != expected.locale || strings.TrimSpace(engine) == "" {
-			return validation, fmt.Errorf("catalog contains mismatched english wire metadata")
-		}
-		if prefix != "" && prefix != currentPrefix {
-			return validation, fmt.Errorf("catalog mixes english wire identity prefixes")
-		}
-		if wireEngine != "" && wireEngine != strings.ToLower(strings.TrimSpace(engine)) {
-			return validation, fmt.Errorf("catalog mixes english wire engines")
-		}
-		prefix = currentPrefix
-		wireEngine = strings.ToLower(strings.TrimSpace(engine))
-		if currentPrefix != wireEngine {
-			return validation, fmt.Errorf("catalog english wire prefix does not match its engine")
-		}
-		publicID := englishPublicID(expected)
-		if seen[publicID] {
-			return validation, fmt.Errorf("catalog contains a duplicate english identity")
-		}
-		seen[publicID] = true
-		validation.count++
-		validation.wireCount++
-		validation.wireToPublic[wireID] = publicID
-		validation.publicToWire[publicID] = wireID
+		validation.publicToWire[id] = wireID
 	}
 	if validation.neutralCount > 0 && validation.wireCount > 0 {
 		return validation, fmt.Errorf("catalog mixes public and legacy english identities")
@@ -154,14 +135,51 @@ func validateEnglishCatalogRows(rows []map[string]json.RawMessage) (englishCatal
 	return validation, nil
 }
 
-func catalogRowID(row map[string]json.RawMessage) string {
+type catalogRow = map[string]json.RawMessage
+
+// Decode fields independently. Unknown or ill-typed optional fields use zero values.
+func rowValue[T any](row catalogRow, key string) (value T) {
+	_ = json.Unmarshal(row[key], &value)
+	return value
+}
+
+func rowVoice(row catalogRow) Voice {
+	return Voice{
+		Name: rowValue[string](row, "name"), Gender: rowValue[string](row, "gender"),
+		Language: rowValue[string](row, "language"), LanguageCode: normalizeFilterValue(rowValue[string](row, "language_code")),
+		LocaleCode: rowValue[string](row, "locale_code"), Engine: rowValue[string](row, "engine"),
+		PreviewURL: rowValue[string](row, "preview_url"), IsPremium: rowValue[bool](row, "is_premium"),
+	}
+}
+
+func catalogRowID(row catalogRow) string {
 	for _, key := range []string{"code", "voice_id", "id"} {
-		var id string
-		if json.Unmarshal(row[key], &id) == nil && strings.TrimSpace(id) != "" {
+		if id := rowValue[string](row, key); strings.TrimSpace(id) != "" {
 			return id
 		}
 	}
 	return ""
+}
+
+// Live discovery ignores empty aliases. The legacy parser rejects any present invalid alias.
+func catalogIDs(row catalogRow, english englishCatalogValidation, allowEmpty bool) (wire, public string) {
+	for _, key := range []string{"code", "voice_id", "id"} {
+		if _, ok := row[key]; !ok {
+			continue
+		}
+		id := rowValue[string](row, key)
+		if id == "" && allowEmpty {
+			continue
+		}
+		canonical := canonicalCatalogVoiceID(id, english.wireToPublic)
+		if canonical == "" || public != "" && public != canonical {
+			return "", ""
+		}
+		if public == "" {
+			wire, public = id, canonical
+		}
+	}
+	return wire, public
 }
 
 func englishPublicID(spec englishVoiceSpec) string {
@@ -183,18 +201,86 @@ func canonicalCatalogVoiceID(id string, currentWireIDs map[string]string) string
 	return CanonicalVoiceID(normalized)
 }
 
-// The neutral public catalog pins valid voice identities and language pairs.
-// The runtime still chooses the active renderer from the server route policy.
-//
-//go:embed hosted_voice_catalog.json
-var hostedVoiceCatalogJSON []byte
-
+// Keep the bundled order, including late additions and historical URL spellings.
 var hostedVoiceRows = func() []Voice {
-	var rows []Voice
-	if err := json.Unmarshal(hostedVoiceCatalogJSON, &rows); err != nil {
-		panic(fmt.Sprintf("invalid embedded hosted voice catalog: %v", err))
+	aliases := map[string]string{
+		"Lucía-Sol": "lucia-sol",
+		"Noémie":    "noemie",
+		"Maëlys":    "maelys",
+		"Solène":    "solene",
+		"Débora":    "debora",
+		"Flávia":    "flavia",
+		"Kauã":      "kaua",
+		"Otávio":    "otavio",
+		"Hélène":    "helene",
+		"Paweł":     "pawe",
+		"Łukasz":    "ukasz",
+		"Michał":    "micha",
 	}
-	return rows
+	accents := map[string]string{"es-es": "Spain", "es-mx": "Mexico"}
+	var voices []Voice
+	for _, group := range []struct{ locale, gender, names string }{
+		{"es-es", "female", "Noa Lucía-Sol Candela Celia Alba Alicia"},
+		{"es-es", "male", "Marcos Borja Iker Nuno Izan Guillermo"},
+		{"es-mx", "female", "Rebeca Regina Danae Azucena Jimena Ximena"},
+		{"es-mx", "male", "Lalo Aldo Yael Ulises Leonel Nico"},
+		{"de-de", "female", "Nele Jette Annika Jule Lotta Josefine"},
+		{"de-de", "male", "Anton Mirko Mats Henrik Leon Mika"},
+		{"fr-fr", "female", "Noémie Coralie Tiphaine Maëlys Orianne Solène"},
+		{"fr-fr", "male", "Augustin Arnaud Jules Baptiste Lucien Marius"},
+		{"pt-br", "female", "Manuela-Lu Isadora Débora Rafaela Clarice Flávia"},
+		{"pt-br", "male", "Davi Igor Kauã Vitor Otávio Marcelo"},
+		{"fr-fr", "female", "Ninon"},
+		{"es-es", "female", "Nerea"},
+		{"de-de", "female", "Svea"},
+		{"fr-fr", "female", "Lilou Hélène"},
+		{"it-it", "female", "Giulia Martina Francesca"},
+		{"it-it", "male", "Luca Matteo Corrado"},
+		{"ar", "female", "Asma Zainab Tala"},
+		{"ar", "male", "Ammar Bilal Suhaib"},
+		{"hi-in", "female", "Neha Priya Shreya"},
+		{"hi-in", "male", "Siddharth Aditya Rahul"},
+		{"sv-se", "male", "Mattias Gustav Fredrik"},
+		{"ko-kr", "female", "Yerin Mijin Hyesun"},
+		{"ko-kr", "male", "Hyunwoo Jinwoo Kyungmin"},
+		{"pl-pl", "female", "Karolina Marta Natalia"},
+		{"pl-pl", "male", "Paweł Łukasz Michał"},
+		{"nl-nl", "female", "Ingrid Eva Annemiek"},
+		{"nl-nl", "male", "Thijs Rutger Maarten"},
+		{"sv-se", "female", "Lovisa Maja Saga"},
+		{"fi-fi", "female", "Emmi Aino"},
+		{"fi-fi", "male", "Sami Petri Juha"},
+		{"no-no", "female", "Hanne Marte"},
+		{"no-no", "male", "Eirik Morten Kjetil"},
+		{"ja-jp", "female", "Yui Rina Haruka"},
+		{"ja-jp", "male", "Kenji Takumi Haruto"},
+	} {
+		code, _, _ := strings.Cut(group.locale, "-")
+		for _, name := range strings.Fields(group.names) {
+			slug := aliases[name]
+			if slug == "" {
+				slug = strings.ToLower(name)
+			}
+			sample := group.locale + "-" + slug
+			voices = append(voices, Voice{
+				ID: "voice:" + sample, Name: name, Gender: group.gender, Language: languageName(code),
+				LanguageCode: code, LocaleCode: group.locale, Engine: "hosted", Accent: accents[group.locale],
+				PreviewURL: "/audio/samples/" + sample + ".mp3",
+			})
+		}
+	}
+	for _, code := range hostedStyleLanguageCodes {
+		for _, gender := range []string{"Male", "Female"} {
+			for i, name := range hostedStyleNativeNames[code][gender] {
+				voices = append(voices, Voice{
+					ID:   fmt.Sprintf("st_%s%d", strings.ToLower(gender[:1]), i+1),
+					Name: name, Gender: strings.ToLower(gender), Language: languageName(code),
+					LanguageCode: code, LocaleCode: code, Engine: "hosted", IsPremium: true,
+				})
+			}
+		}
+	}
+	return voices
 }()
 
 // These IDs are known to the client but advertised only by a ready live
@@ -209,25 +295,18 @@ func IsRussianVoice(id string) bool {
 	return ok
 }
 
-var hostedVoiceByIDMap = func() map[string]Voice {
-	rows := make(map[string]Voice, len(hostedVoiceRows))
-	for id, voice := range russianVoices {
-		rows[id] = voice
+var hostedVoiceByIDMap, hostedNamedVoiceByID = func() (map[string]Voice, map[string]Voice) {
+	all, named := map[string]Voice{}, map[string]Voice{}
+	for id, v := range russianVoices {
+		all[id], named[id] = v, v
 	}
-	for _, voice := range hostedVoiceRows {
-		rows[voice.ID] = voice
-	}
-	return rows
-}()
-
-var hostedNamedVoiceByID = func() map[string]Voice {
-	rows := make(map[string]Voice, 123)
-	for _, voice := range hostedVoiceByIDMap {
-		if IsRussianVoice(voice.ID) || len(voice.ID) >= 6 && voice.ID[:6] == "voice:" {
-			rows[voice.ID] = voice
+	for _, v := range hostedVoiceRows {
+		all[v.ID] = v
+		if strings.HasPrefix(v.ID, "voice:") {
+			named[v.ID] = v
 		}
 	}
-	return rows
+	return all, named
 }()
 
 func hostedVoiceByID(id string) (Voice, bool) {
@@ -257,11 +336,9 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	if isEnvelope {
 		rows = envelope.Voices
 	}
-	var wireRows []map[string]json.RawMessage
-	if err := json.Unmarshal(rows, &wireRows); err != nil || len(wireRows) == 0 {
-		return nil, fmt.Errorf("hosted voice catalog is incomplete or inconsistent")
-	}
-	if envelope.Total != nil && *envelope.Total != len(wireRows) {
+	var wireRows []catalogRow
+	if json.Unmarshal(rows, &wireRows) != nil || len(wireRows) == 0 ||
+		envelope.Total != nil && *envelope.Total != len(wireRows) {
 		return nil, fmt.Errorf("hosted voice catalog is incomplete or inconsistent")
 	}
 	english, err := validateEnglishCatalogRows(wireRows)
@@ -274,46 +351,19 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	englishCount := 0
 	submissionIDs := make(map[string]string, len(english.publicToWire)*2)
 	for _, row := range wireRows {
-		var code, legacyID, voiceID string
-		_ = json.Unmarshal(row["code"], &code)
-		_ = json.Unmarshal(row["id"], &legacyID)
-		_ = json.Unmarshal(row["voice_id"], &voiceID)
-		wireID := code
-		if wireID == "" {
-			wireID = voiceID
-		}
-		if wireID == "" {
-			wireID = legacyID
-		}
-		id := canonicalCatalogVoiceID(wireID, english.wireToPublic)
-		if id == "" ||
-			(code != "" && canonicalCatalogVoiceID(code, english.wireToPublic) != id) ||
-			(legacyID != "" && canonicalCatalogVoiceID(legacyID, english.wireToPublic) != id) ||
-			(voiceID != "" && canonicalCatalogVoiceID(voiceID, english.wireToPublic) != id) {
+		wireID, id := catalogIDs(row, english, true)
+		if id == "" {
 			return nil, fmt.Errorf("hosted voice catalog has a duplicate or inconsistent identity")
 		}
-
-		var voice Voice
+		voice := rowVoice(row)
 		voice.ID = id
-		_ = json.Unmarshal(row["name"], &voice.Name)
-		_ = json.Unmarshal(row["gender"], &voice.Gender)
-		_ = json.Unmarshal(row["language"], &voice.Language)
-		_ = json.Unmarshal(row["language_code"], &voice.LanguageCode)
-		_ = json.Unmarshal(row["locale_code"], &voice.LocaleCode)
-		_ = json.Unmarshal(row["engine"], &voice.Engine)
-		_ = json.Unmarshal(row["accent"], &voice.Accent)
-		_ = json.Unmarshal(row["preview_url"], &voice.PreviewURL)
-		_ = json.Unmarshal(row["is_premium"], &voice.IsPremium)
-		voice.LanguageCode = strings.ToLower(strings.TrimSpace(voice.LanguageCode))
-		voice.LocaleCode = strings.ToLower(strings.TrimSpace(voice.LocaleCode))
+		voice.LocaleCode = normalizeFilterValue(voice.LocaleCode)
+		voice.Accent = rowValue[string](row, "accent")
 		if voice.LanguageCode == "" || voice.Name == "" || voice.Gender == "" {
 			return nil, fmt.Errorf("hosted voice catalog contains an incomplete voice")
 		}
-		var supported []string
-		if len(row["supported_language_codes"]) > 0 {
-			_ = json.Unmarshal(row["supported_language_codes"], &supported)
-		}
-		if len(supported) > 0 && (len(supported) != 1 || strings.ToLower(strings.TrimSpace(supported[0])) != voice.LanguageCode) {
+		supported := stringSliceRaw(row["supported_language_codes"])
+		if len(supported) > 0 && (len(supported) != 1 || normalizeFilterValue(supported[0]) != voice.LanguageCode) {
 			return nil, fmt.Errorf("hosted voice catalog contains an unsupported language mapping")
 		}
 		pair := id + ":" + voice.LanguageCode
@@ -362,8 +412,7 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 			return nil, fmt.Errorf("hosted voice catalog mixes renderer families for %s", voice.LanguageCode)
 		}
 		familyByLanguage[voice.LanguageCode] = family
-		voice = withVoiceCapabilities(voice)
-		voices = append(voices, voice)
+		voices = append(voices, withVoiceCapabilities(voice))
 	}
 	if englishCount != 0 && englishCount != len(englishVoiceSpecs) {
 		return nil, fmt.Errorf("hosted English catalog is incomplete")
@@ -374,7 +423,7 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 		if json.Unmarshal(rawDefault, &candidate.ID) != nil && json.Unmarshal(rawDefault, &candidate) != nil {
 			return nil, fmt.Errorf("hosted voice catalog has an invalid language default")
 		}
-		language = strings.ToLower(strings.TrimSpace(language))
+		language = normalizeFilterValue(language)
 		id := canonicalCatalogVoiceID(candidate.ID, english.wireToPublic)
 		if id == "" || !seen[id+":"+language] {
 			return nil, fmt.Errorf("hosted voice catalog has an invalid language default")
@@ -411,10 +460,5 @@ func isNamedHostedLanguage(language string) bool {
 }
 
 func IsHostedStyleLanguageCode(language string) bool {
-	for _, supported := range hostedStyleLanguageCodes {
-		if language == supported {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(hostedStyleLanguageCodes, language)
 }
