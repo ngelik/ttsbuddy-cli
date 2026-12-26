@@ -344,6 +344,7 @@ func pollJob(ctx context.Context, client *api.Client, id string, cfg *config.Res
 	}
 	start := time.Now()
 	deadline := start.Add(timeout)
+	var window pollWindow
 	for (watch && delay != 0) || !time.Now().After(deadline) {
 		if delay != 0 {
 			if e := pollDelayDeadlineError(id, deadline, delay, hint); e != nil {
@@ -403,7 +404,7 @@ func pollJob(ctx context.Context, client *api.Client, id string, cfg *config.Res
 		default:
 			return unknownJobStatus(id).withJobAction(action(id))
 		}
-		delay, hint = nextStatusDelay(delay, resp)
+		delay, hint = window.next(delay, resp)
 	}
 	return cliError(1, message, "POLL_TIMEOUT", resume, true).withJobAction(action(id))
 }
