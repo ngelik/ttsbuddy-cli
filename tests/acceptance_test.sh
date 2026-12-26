@@ -53,6 +53,36 @@ post_with_retry() {
     "$@" >"$output" 2>"$TB_OUT/_stderr"
 }
 
+# Only the complete legacy inventory and its two-speaker Russian extension
+# are valid. Return the verified size so a rollout during the run is detected.
+deployed_catalog_count() {
+    jq -er '
+        def russian_speakers:
+            [.[] | select(.id == "ru_m" or .id == "ru_f")] | sort_by(.id)
+            | length == 2
+            and .[0].id == "ru_f" and .[0].name == "Ирина" and .[0].gender == "female"
+            and .[0].preview_url == "/audio/samples/ru-f.mp3"
+            and .[1].id == "ru_m" and .[1].name == "Алексей" and .[1].gender == "male"
+            and .[1].preview_url == "/audio/samples/ru-m.mp3"
+            and all(.[]; .language_code == "ru" and .locale_code == "ru"
+                and .min_speed == 0.8 and .max_speed == 1.5 and .is_premium == true);
+        select(
+            (length == 321 or (length == 323 and russian_speakers))
+            and all(.[]; .engine == "hosted")
+            and (unique_by([.id, .language_code]) | length) == length
+            and ([.[] | select(.id | startswith("voice:"))] | length == 151)
+            and ([.[] | select(.id | startswith("st_"))] | length == 170)
+            and ([.[] | select(.language_code == "ru" and (.id | startswith("st_")))] | length == 10)
+            and ([.[] | select(.language_code == "en")] | length == 28)
+            and any(.[]; .id == "voice:en-us-heart" and .language_code == "en")
+            and ([.[] | select(.language_code == "it")] | length == 6 and all(.[]; (.id | startswith("voice:"))))
+            and ([.[] | select(.language_code == "es" and .locale_code == "es-es")] | length == 13)
+            and ([.[] | select(.language_code == "es" and .locale_code == "es-mx")] | length == 12)
+            and any(.[]; .id == "voice:it-it-giulia" and .name == "Giulia" and .language_code == "it")
+        ) | length
+    '
+}
+
 # The offline harness tests source only the helpers above.
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
     return 0
@@ -294,10 +324,14 @@ deployed_voice=$(jq -er '.[0].id // empty' "$TB_OUT/deployed-english.json") || {
     exit 1
 }
 case "$deployed_voice" in
-    voice:en-us-heart) english_engine=hosted; english_count=28; alternate_voice=voice:en-us-liam ;;
+    voice:en-us-heart) english_engine=hosted; alternate_voice=voice:en-us-liam ;;
     *) echo "❌ Unrecognized deployed English recommendation."; exit 1 ;;
 esac
-deployed_count=321
+if ! tb voices --all --json >"$TB_OUT/deployed-voices.json" 2>"$TB_OUT/_stderr" ||
+    ! deployed_count=$(deployed_catalog_count <"$TB_OUT/deployed-voices.json" 2>/dev/null); then
+    echo "❌ Could not verify the deployed voice catalog."
+    exit 1
+fi
 echo "  Deployed English engine: $english_engine"
 tb config set key "$TTSBUDDY_API_KEY" >/dev/null 2>&1
 tb config set voice "$deployed_voice" >/dev/null 2>&1
@@ -456,18 +490,8 @@ fi
 
 if tb voices --all --json >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr" &&
     [ ! -s "$TB_OUT/_stderr" ] &&
-    jq -e --arg engine "$english_engine" --arg id "$deployed_voice" --argjson expected "$english_count" '
-        ([.[] | select(.language_code == "en")] | length == $expected and all(.[]; .engine == $engine))
-        and any(.[]; .id == $id and .language_code == "en")
-        and length == 321
-        and ([.[] | select(.engine == "hosted")] | length == 321)
-        and ([.[] | select(.id | startswith("voice:"))] | length == 151)
-        and ([.[] | select(.id | startswith("st_"))] | length == 170)
-        and ([.[] | select(.language_code == "it")] | length == 6 and all(.[]; (.id | startswith("voice:"))))
-        and ([.[] | select(.language_code == "es" and .locale_code == "es-es")] | length == 13)
-        and ([.[] | select(.language_code == "es" and .locale_code == "es-mx")] | length == 12)
-        and any(.[]; .id == "voice:it-it-giulia" and .name == "Giulia" and .language_code == "it")
-    ' "$TB_OUT/_stdout" >/dev/null 2>&1; then
+    observed_count=$(deployed_catalog_count <"$TB_OUT/_stdout" 2>/dev/null) &&
+    [ "$observed_count" = "$deployed_count" ]; then
     pass "C.4 voices --all --json (verified neutral catalog)"
 else
     fail "C.4 voices --all --json" "invalid deployed catalog or unexpected diagnostic"
