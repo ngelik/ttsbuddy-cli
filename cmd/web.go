@@ -53,16 +53,6 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 		if !config.IsValidLanguageCode(req.Language) {
 			return speechUsage("invalid language code: %s", speakLanguage)
 		}
-
-		if req.Voice == "" && !api.IsRetainedLanguageCode(req.Language) && !isEnglishLanguage(req.Language) {
-			deployed, err := languageDefaultForSubmission(ctx, resolved.TTSAPIBaseURL, req.Language)
-			if err != nil {
-				return err
-			}
-			if deployed == nil {
-				return speechUsage("selected language is no longer available; choose a supported language from ttsbuddy voices --all")
-			}
-		}
 	}
 	if changed("speed") {
 		req.Speed = speakSpeed
@@ -78,16 +68,14 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 	}
 	identityLanguage := req.Language
 	switch {
-	case req.Language == "ru" || (req.Voice != "" && req.Language != ""):
+	case req.Voice == "" && isEnglishLanguage(req.Language) && !isRecordedDemo(resolved):
+		// Old catalogs require a known English speaker to validate the locale.
+		// Preserve omitted account preferences on the wire.
+		_, _, err = resolveSubmissionVoice(ctx, resolved, config.DefaultVoiceForLanguage(req.Language), req.Language, req.Speed, true)
+	case req.Language != "" && (!isRecordedDemo(resolved) || req.Voice != ""):
 		req.Voice, req.Language, err = resolveSubmissionVoice(ctx, resolved, req.Voice, req.Language, req.Speed, req.Voice == "")
 	case req.Voice != "":
 		req.Voice, err = resolveWebVoice(ctx, resolved, req.Voice)
-	case !isRecordedDemo(resolved) && isEnglishLanguage(req.Language):
-		var mode api.EnglishMode
-		mode, err = englishModeForSubmission(ctx, resolved)
-		if err == nil && mode == api.EnglishLegacy && req.Language == "en-gb" {
-			return unavailableVoiceError()
-		}
 	}
 	if err != nil {
 		return err

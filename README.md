@@ -90,6 +90,10 @@ ttsbuddy download "$JOB_ID" --output recovered.mp3 --json
 Use `ttsbuddy voices` from the same installed CLI that will submit the request.
 Pass the voice ID and language from one row. If no voice is returned, check
 the live catalog with `--all`. The `--offline` inventory cannot confirm availability.
+Use `--language` with `--recommended` for the deployed language or locale default.
+Hosted selections are checked again before submission. If a saved voice has been
+removed, choose a current ID explicitly. Offline rows never authorize hosted work.
+
 For REST requests, choose a row from the [REST catalog](https://www.ttsbuddy.com/api/v2/voices)
 and use its `code` and `language_code`. CLI IDs can differ from REST codes.
 

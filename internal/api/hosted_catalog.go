@@ -16,6 +16,8 @@ const (
 )
 
 type HostedCatalog struct {
+	LocaleDefaults   map[string]Voice
+	Revision         string
 	English          EnglishMode
 	Voices           []Voice
 	LanguageDefaults map[string]Voice
@@ -31,6 +33,9 @@ func (catalog *HostedCatalog) SubmissionVoiceID(id string) string {
 	}
 	trimmed := strings.TrimSpace(id)
 	normalized := strings.ToLower(trimmed)
+	if catalog.Revision != "" {
+		return catalog.submissionIDs[trimmed]
+	}
 	if _, neutral := englishVoicesByID[normalized]; neutral {
 		return catalog.submissionIDs[normalized]
 	}
@@ -326,6 +331,9 @@ func canonicalHostedVoices() []Voice {
 // are served a negotiated legacy response at the API boundary.
 func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	var envelope struct {
+		LocaleDefaults   map[string]string          `json:"locale_defaults"`
+		Schema           json.RawMessage            `json:"schema_version"`
+		Revision         json.RawMessage            `json:"catalog_revision"`
 		Voices           json.RawMessage            `json:"voices"`
 		Total            *int                       `json:"total_count"`
 		LanguageDefaults map[string]json.RawMessage `json:"language_defaults"`
@@ -336,9 +344,16 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 		rows = envelope.Voices
 	}
 	var wireRows []catalogRow
-	if json.Unmarshal(rows, &wireRows) != nil || len(wireRows) == 0 ||
+	if json.Unmarshal(rows, &wireRows) != nil || len(wireRows) == 0 || len(wireRows) > 4096 ||
 		envelope.Total != nil && *envelope.Total != len(wireRows) {
 		return nil, fmt.Errorf("hosted voice catalog is incomplete or inconsistent")
+	}
+	if envelope.Schema != nil || envelope.Revision != nil {
+		var revision string
+		if string(envelope.Schema) != "1" || envelope.Total == nil || json.Unmarshal(envelope.Revision, &revision) != nil {
+			return nil, errRuntimeCatalog
+		}
+		return parseRuntimeCatalog(wireRows, revision, envelope.LanguageDefaults, envelope.LocaleDefaults)
 	}
 	english, err := validateEnglishCatalogRows(wireRows)
 	if err != nil {

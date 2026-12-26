@@ -149,8 +149,8 @@ if "doctor" in argv:
     sys.exit(0 if os.environ.get("FAKE_DOCTOR_READY", "yes") == "yes" else 1)
 
 if "voices" in argv:
-    if "--all" in argv:
-        print("unexpected online catalog", file=sys.stderr)
+    if "--all" not in argv:
+        print("expected live catalog", file=sys.stderr)
         sys.exit(3)
     print(json.dumps([
         {"id": "demo:am_liam", "name": "Liam", "language": "American English", "language_code": "en", "locale_code": "en-us", "accent": "en-US", "engine": "demo", "gender": "Male"},
@@ -644,8 +644,8 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(output, str((self.root / "speech.mp3").absolute()))
         self.assertEqual(Path(output).read_bytes(), b"ID3-test-audio")
         calls = self._calls()
-        self.assertEqual(len(calls), 2, "only one offline lookup and one synthesis are expected")
-        self.assertIn("--offline", calls[0]["argv"])
+        self.assertEqual(len(calls), 2, "only one hosted lookup and one synthesis are expected")
+        self.assertIn("--all", calls[0]["argv"])
         call = calls[-1]
         argv = call["argv"]
         self.assertEqual(call["stdin"], "Hello from Hermes")
@@ -705,7 +705,7 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("TTSBUDDY_API_URL", call["env"])
         self.assertNotIn("TTSBUDDY_CONFIG_DIR", call["env"])
 
-    def test_readiness_uses_local_doctor_and_voice_catalog_is_offline(self):
+    def test_readiness_uses_local_doctor_and_voice_catalog_is_hosted(self):
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
             self.assertTrue(self.provider.is_available())
             voices = self.provider.list_voices()
@@ -719,17 +719,17 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(["doctor" in call["argv"] for call in calls], [True, False])
         voice_argv = calls[1]["argv"]
         self.assertIn("voices", voice_argv)
-        self.assertNotIn("--all", voice_argv)
-        self.assertIn("--offline", voice_argv)
+        self.assertNotIn("--offline", voice_argv)
+        self.assertIn("--all", voice_argv)
         self.assertNotIn("TTSBUDDY_API_KEY", calls[1]["env"])
 
-    def test_cache_tracks_binary_replacement_and_path_changes(self):
+    def test_refresh_tracks_binary_replacement_and_path_changes(self):
         with self._call_env():
             original = self.provider.list_voices()
             self.assertTrue(original)
             self.provider.list_voices()[0]["display"] = "mutated"
             self.assertEqual(self.provider.list_voices(), original)
-            self.assertEqual(len(self._calls()), 1)
+            self.assertEqual(len(self._calls()), 3)
             replacement = self.root / "replacement"
             replacement.write_text(FAKE_CLI.replace("Liam", "Leo"))
             replacement.chmod(0o755)
@@ -739,16 +739,17 @@ class ProviderTests(unittest.TestCase):
             replacement.chmod(0o755)
             self.settings["cli_path"] = str(replacement)
             self.assertEqual(self.provider.list_voices(), original)
-        self.assertEqual([c["argv"] for c in self._calls()], [["--json", "voices", "--offline"]] * 3)
+        self.assertEqual([c["argv"] for c in self._calls()], [["--json", "voices", "--all"]] * 5)
 
-    def test_concurrent_picker_misses_share_a_single_offline_read(self):
+    def test_concurrent_pickers_share_active_hosted_reads(self):
         with self._call_env(), ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(lambda _: self.provider.list_voices(), range(100)))
+            results = list(pool.map(lambda _: self.provider.list_voices(), range(12)))
         self.assertTrue(results[0])
         self.assertTrue(all(rows == results[0] for rows in results))
-        self.assertEqual([c["argv"] for c in self._calls()], [["--json", "voices", "--offline"]])
+        self.assertLess(len(self._calls()), len(results))
+        self.assertTrue(all(c["argv"] == ["--json", "voices", "--all"] for c in self._calls()))
 
-    def test_shared_style_ids_and_language_filters_reuse_catalog(self):
+    def test_shared_style_ids_and_language_filters_refresh_catalog(self):
         rows = [{"id": "st_f1", "name": name, "language_code": code}
                 for name, code in [("Mia", "hr"), ("Anna", "hu"), ("Anna", "hu")]]
         result = provider_module._CommandResult(0, json.dumps(rows))
@@ -757,13 +758,13 @@ class ProviderTests(unittest.TestCase):
             for code, name in [("hr", "Mia"), ("hu", "Anna")] * 25:
                 self.settings["language"] = code
                 self.assertEqual(self.provider.list_voices(), [{"id": "st_f1", "display": name}])
-            run.assert_called_once()
+            self.assertEqual(run.call_count, 51)
 
-    def test_failed_offline_lookup_never_falls_back_online(self):
+    def test_failed_hosted_lookup_never_falls_back_offline(self):
         with mock.patch.object(self.provider, "_run_cli", return_value=provider_module._CommandResult(1, "")) as run:
             self.assertEqual(self.provider.list_voices(), [])
             run.assert_called_once()
-            self.assertEqual(run.call_args.args[0][1:], ["--json", "voices", "--offline"])
+            self.assertEqual(run.call_args.args[0][1:], ["--json", "voices", "--all"])
 
     def test_overlapping_synthesis_for_same_output_stops_before_second_submission(self):
         started, finish = threading.Event(), threading.Event()
@@ -835,12 +836,12 @@ class ProviderTests(unittest.TestCase):
         self.ctx.settings["language"] = "fr"
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
             self._synthesize(path=self.root / "female-style.mp3", voice="st_f1")
-            self._synthesize(path=self.root / "male-style.mp3", voice="st_m1")
-        calls = self._calls()
-        self.assertEqual(len(calls), 2)
-        for call in calls:
-            argv = call["argv"]
-            self.assertEqual(argv[argv.index("--language") + 1], "fr")
+            with self.assertRaises(TTSBuddyError):
+                self._synthesize(path=self.root / "retired-style.mp3", voice="st_m1")
+        calls = [c for c in self._calls() if "speak" in c["argv"]]
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]["argv"]
+        self.assertEqual(argv[argv.index("--language") + 1], "fr")
 
     def test_american_english_alias_is_canonicalized_for_retained_voice(self):
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
@@ -849,12 +850,12 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(call["argv"][call["argv"].index("--voice") + 1], "demo:am_liam")
         self.assertEqual(call["argv"][call["argv"].index("--language") + 1], "en")
 
-    def test_legacy_profile_voice_is_resolved_from_offline_catalog(self):
+    def test_legacy_profile_voice_is_resolved_from_hosted_catalog(self):
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
             self._synthesize(path=self.root / "legacy-profile.mp3", voice="demo:af_heart", language="en-US")
         calls = self._calls()
         self.assertEqual(len(calls), 2)
-        self.assertIn("--offline", calls[0]["argv"])
+        self.assertIn("--all", calls[0]["argv"])
         self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--voice") + 1], "demo:af_heart")
         self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--language") + 1], "en")
 
@@ -867,7 +868,7 @@ class ProviderTests(unittest.TestCase):
             {"id": "st_m1", "name": "Олександр", "language_code": "uk"},
         ]
         self.settings["language"] = "ru_RU"
-        with mock.patch.object(self.provider, "_offline_voices", return_value=rows), \
+        with mock.patch.object(self.provider, "_hosted_voices", return_value=rows), \
                 self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
             self.assertEqual(self.provider.list_voices(), [
                 {"id": "ru_m", "display": "Алексей"}, {"id": "ru_f", "display": "Ирина"},
@@ -887,9 +888,27 @@ class ProviderTests(unittest.TestCase):
         for flag, expected in [("--voice", "ru_f"), ("--language", "ru"), ("--speed", "1.3")]:
             self.assertEqual(argv[argv.index(flag) + 1], expected)
 
+    def test_runtime_irish_addition_default_and_retirement(self):
+        self.settings["language"] = "ga_IE"
+        rows = [{"id": "voice:ga-ie-" + name.lower(), "name": name, "language_code": "ga",
+                 "locale_code": "ga-ie"} for name in ("Aoife", "Liam")]
+        def read(*args, **kwargs):
+            self.assertNotIn("TTSBUDDY_API_KEY", kwargs["env"])
+            self.assertEqual(args[0][1:], ["--json", "voices", "--all"])
+            return provider_module._CommandResult(0, json.dumps(rows))
+        with mock.patch.object(self.provider, "_run_cli", side_effect=read):
+            self.assertEqual([v["display"] for v in self.provider.list_voices()], ["Aoife", "Liam"])
+            resolve = self.provider._resolve_voice_selection
+            self.assertEqual(resolve("cli", "voice:ga-ie-liam", "ga-ie"), ("voice:ga-ie-liam", "ga"))
+            rows.pop()
+            rows[0]["name"] = "Aoife Nua"
+            self.assertEqual(self.provider.list_voices(), [{"id": "voice:ga-ie-aoife", "display": "Aoife Nua"}])
+            with self.assertRaises(TTSBuddyError):
+                resolve("cli", "voice:ga-ie-liam", "ga")
+
     def test_norwegian_catalog_and_explicit_language(self):
         rows = [{"id": "voice:no-no-hanne", "name": "Hanne", "language_code": "no", "locale_code": "no-no"}]
-        with mock.patch.object(self.provider, "_offline_voices", return_value=rows), \
+        with mock.patch.object(self.provider, "_hosted_voices", return_value=rows), \
                 self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
             self.assertEqual(self.provider.list_voices(), [{"id": "voice:no-no-hanne", "display": "Hanne"}])
             self._synthesize(voice="VOICE:NO-NO-HANNE", language="NO")
@@ -904,12 +923,12 @@ class ProviderTests(unittest.TestCase):
         legacy = {"id": saved, "name": "Emma", "language_code": "en", "locale_code": "en-gb"}
         public = {**legacy, "id": "voice:en-gb-emma"}
         with self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
-            with mock.patch.object(self.provider, "_offline_voices", return_value=[legacy]):
+            with mock.patch.object(self.provider, "_hosted_voices", return_value=[legacy]):
                 self._synthesize(path=self.root / "picker.mp3", voice="VOICE:EN-GB-EMMA")
                 self._synthesize(path=self.root / "legacy.mp3", voice=saved)
                 with self.assertRaises(TTSBuddyError):
                     self._synthesize(path=self.root / "wrong.mp3", voice=saved.lower())
-            with mock.patch.object(self.provider, "_offline_voices", return_value=[public]):
+            with mock.patch.object(self.provider, "_hosted_voices", return_value=[public]):
                 self._synthesize(path=self.root / "upgraded.mp3", voice=saved, language="en-GB")
         calls = self._calls()
         self.assertEqual(len(calls), 3)
@@ -920,7 +939,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_upgraded_binary_validates_original_saved_identity(self):
         rows = [{"id": "voice:en-gb-emma", "language_code": "en", "locale_code": "en-gb"}]
-        with mock.patch.object(self.provider, "_offline_voices", return_value=rows):
+        with mock.patch.object(self.provider, "_hosted_voices", return_value=rows):
             resolve = self.provider._resolve_voice_selection
             self.assertEqual(resolve("cli", "demo:bf_emma", ""), ("demo:bf_emma", "en"))
             self.assertEqual(resolve("cli", "voice:en-gb-emma", "en"), ("voice:en-gb-emma", "en"))

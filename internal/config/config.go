@@ -60,8 +60,8 @@ var languagePattern = regexp.MustCompile(`^[a-z][a-z-]{0,6}[a-z]$`)
 // NormalizeLanguageCode preserves regional distinctions except for Russian,
 // whose public voices and request language use one base code.
 func NormalizeLanguageCode(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "ru-ru" || value == "ru_ru" {
+	value = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(value)), "_", "-")
+	if value == "ru-ru" {
 		return "ru"
 	}
 	return value
