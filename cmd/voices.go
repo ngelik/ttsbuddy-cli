@@ -33,6 +33,7 @@ return one deterministic voice within those filters.`,
 	Args: noArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var voices []api.Voice
+		var catalog *api.HostedCatalog
 
 		if voicesOffline {
 			voices = api.CuratedVoices()
@@ -44,7 +45,8 @@ return one deterministic voice within those filters.`,
 				}
 			}
 			stderrMsg("Fetching voice catalog...\n")
-			catalog, err := liveCatalog(cmd.Context(), cmp.Or(base, config.DefaultTTSAPIBaseURL))
+			var err error
+			catalog, err = liveCatalog(cmd.Context(), cmp.Or(base, config.DefaultTTSAPIBaseURL))
 			if err != nil {
 				return cliError(1, "live voice catalog unavailable or incomplete",
 					"CATALOG_UNAVAILABLE", "Retry live discovery or use ttsbuddy voices --offline for the bundled offline inventory.", true)
@@ -55,7 +57,11 @@ return one deterministic voice within those filters.`,
 		voices = api.FilterVoices(voices, voicesLanguage, voicesEngine)
 		api.SortVoices(voices)
 		if voicesRecommended {
-			if recommended, ok := api.RecommendedVoice(voices); ok {
+			recommended, ok := api.RecommendedVoice(voices)
+			if catalog != nil && len(voices) > 0 && voicesLanguage != "" {
+				recommended, ok = catalog.DefaultForLanguage(voicesLanguage)
+			}
+			if ok {
 				voices = []api.Voice{recommended}
 			}
 		}

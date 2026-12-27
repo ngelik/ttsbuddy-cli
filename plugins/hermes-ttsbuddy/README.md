@@ -2,6 +2,12 @@
 
 This native Hermes provider invokes the installed TTS Buddy CLI for authentication, submission, polling, and MP3 downloads. The CLI sends synthesis text to the TTS Buddy API and uses the account's available usage quota; each synthesis is marked with the `agent` execution context. The plugin does not install software, log in, or purchase plans. Account deletion forwarding requires TTS Buddy CLI 0.16.0 or newer. The minimum Hermes version is 0.21.7.
 
+## What changed in 0.2.4
+
+The picker now reads the current hosted catalog each time it opens. New languages,
+renamed speakers and retired choices appear on refresh. Update the CLI once for
+runtime discovery, then reopen the picker when the catalog changes.
+
 ## What changed in 0.2.3
 
 Russian speech uses Алексей (`ru_m`, default) or Ирина (`ru_f`) at 0.8× to 1.5×.
@@ -18,7 +24,7 @@ is missing, update the CLI and reopen the picker.
 
 ## Install
 
-Use Hermes 0.21.7 or newer and the [latest TTS Buddy CLI](https://github.com/ngelik/ttsbuddy-cli/releases/latest) on the machine that runs Hermes. See the [installation guide](https://www.ttsbuddy.com/docs/developers/hermes-plugin). Once the Hermes catalog lists 0.2.3, install by name.
+Use Hermes 0.21.7 or newer and the [latest TTS Buddy CLI](https://github.com/ngelik/ttsbuddy-cli/releases/latest) on the machine that runs Hermes. See the [installation guide](https://www.ttsbuddy.com/docs/developers/hermes-plugin). Once the Hermes catalog lists 0.2.4, install by name.
 
 ```bash
 ttsbuddy --version
@@ -55,13 +61,9 @@ plugins:
 
 `cli_path` defaults to `ttsbuddy`. `cli_config_dir` is optional. Leave
 `tts.voice` unset by default; to pin a voice, select an ID from the Hermes voice
-picker. The picker reads the CLI's bundled offline catalog and filters it to
-the plugin's supported voice IDs and language codes. It does not fetch the live
-catalog, so its choices can differ from the versioned catalog used by the
-installed CLI. Confirm the exact voice and language pair in the Hermes picker;
-do not copy a CLI discovery result into `tts.voice` unless the picker also
-offers that pair. `ttsbuddy voices` reports CLI choices, not Hermes picker
-eligibility. `poll_timeout_seconds` must be between 30 and 1800.
+picker. The CLI verifies that the selected speaker still supports your language
+before submitting. If a saved choice has been retired, choose an active speaker.
+`poll_timeout_seconds` must be between 30 and 1800.
 
 English picker IDs use locale and voice names, such as `voice:en-us-heart` and
 `voice:en-gb-emma`. Hermes preserves the spelling of older saved English IDs so
@@ -78,7 +80,10 @@ If both are configured, the profile secret takes precedence. The plugin resolves
 
 ## Requests and account allowance
 
-The picker runs `ttsbuddy --json voices --offline`. Readiness uses local `doctor` checks. Neither validates credentials online. An empty picker can mean an old CLI or an incompatible language setting. Update the CLI or clear the filter to see all languages.
+The picker runs `ttsbuddy --json voices --all` without sending credentials.
+Readiness uses local `doctor` checks. The picker stays empty if discovery fails.
+Check connectivity and your language filter, then refresh. The CLI's bundled
+`--offline` inventory remains available for reference.
 
 Each speech call runs one `speak` process with a fresh idempotency key. CLI 0.21.2 checks the live voice catalog before submission, polls only pending jobs, and downloads completed audio. New synthesis uses account allowance. Transport retries are handled by the CLI. A second speech call can create another billable job. Use recovery instead when a download fails or a link expires.
 

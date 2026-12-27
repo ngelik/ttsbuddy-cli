@@ -12,6 +12,7 @@ import (
 
 // Voice represents a TTS voice.
 type Voice struct {
+	IsDefault        bool     `json:"is_default,omitempty"`
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
 	Gender           string   `json:"gender"`
@@ -276,7 +277,7 @@ func FilterVoices(voices []Voice, languageCode, engine string) []Voice {
 	engine = normalizeFilterValue(engine)
 	filtered := make([]Voice, 0, len(voices))
 	for _, voice := range voices {
-		if languageCode != "" && normalizeFilterValue(voice.LanguageCode) != languageCode && normalizeFilterValue(voice.LocaleCode) != languageCode && normalizeFilterValue(voice.Accent) != languageCode {
+		if languageCode != "" && normalizeFilterValue(voice.LanguageCode) != languageCode && normalizeFilterValue(voice.LocaleCode) != languageCode {
 			continue
 		}
 		if engine != "" && normalizeFilterValue(voice.Engine) != engine {
@@ -321,6 +322,16 @@ func RecommendedVoice(voices []Voice) (Voice, bool) {
 	}
 	candidates := append([]Voice(nil), voices...)
 	SortVoices(candidates)
+	for _, voice := range candidates {
+		if voice.IsDefault && voice.LanguageCode == "en" {
+			return voice, true
+		}
+	}
+	for _, voice := range candidates {
+		if voice.IsDefault {
+			return voice, true
+		}
+	}
 	for _, preferredID := range []string{config.DefaultVoice, "voice:en-us-heart", "ru_m", "st_m1"} {
 		for _, voice := range candidates {
 			if voice.ID == preferredID {

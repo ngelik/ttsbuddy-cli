@@ -88,9 +88,22 @@ def main():
     catalog = run("voices", "--all", "--engine", "hosted", "--language", "en")
     curated = run("voices", "--offline", "--engine", "hosted", "--language", "en")
     ids = {v["id"] for v in catalog}
-    if (len(catalog) != len(ids) or len(ids) != 28 or ids != {v["id"] for v in curated}
-            or any(v.get("engine") != "hosted" or not v["id"].startswith("voice:en-") for v in catalog)):
-        raise RuntimeError("Live and pinned catalog must contain the same 28 hosted English voices")
+    if not curated or len(curated) != len({v["id"] for v in curated}):
+        raise RuntimeError("Invalid bundled English inventory")
+    if (not catalog or len(catalog) != len(ids)
+            or any(v.get("engine") != "hosted" or v.get("language_code") != "en"
+                   or not v["id"].startswith("voice:en-") for v in catalog)):
+        raise RuntimeError("Invalid live English inventory")
+
+    def recommended(language):
+        rows = run("voices", "--all", "--language", language, "--recommended")
+        if len(rows) != 1 or rows[0]["language_code"] != language:
+            raise RuntimeError(f"No recommended voice for {language}")
+        return rows[0]["id"]
+
+    english, french = recommended("en"), recommended("fr")
+    if english not in ids:
+        raise RuntimeError("Recommended English voice missing from live catalog")
     text = options.out / "reference.txt"
     text.write_text("Listen to a sample of this voice as it reads a sentence aloud.")
     run_id = uuid.uuid4().hex
@@ -126,10 +139,10 @@ def main():
         speak(voice, "en")
     if len({job["sha256"] for job in results["jobs"]}) != len(ids):
         raise RuntimeError("Distinct requested speakers produced duplicate audio")
-    for args in [("st_m1", "en"), ("voice:en-gb-emma", "fr")]:
+    for args in [("st_m1", "en"), (english, "fr")]:
         run("speak", "invalid local selection", "--voice", args[0], "--language", args[1],
             "--no-download", expected=2)
-    speak("st_m1", "fr")
+    speak(french, "fr")
     first = results["jobs"][0]
     replay = speak(first["requested_voice"], "en", replay=True)
     if replay["job_id"] != first["job_id"] or replay["sha256"] != first["sha256"]:
@@ -144,7 +157,7 @@ def main():
         results["historical"] = {"job_id": options.historical_id, "sha256": historical_sha,
                                  "output": path.name}
         if options.historical_text:
-            new = speak("voice:en-us-heart", "en", source=options.historical_text, label="article-refresh")
+            new = speak(english, "en", source=options.historical_text, label="article-refresh")
             if new["job_id"] == options.historical_id or new["sha256"] == historical_sha:
                 raise RuntimeError("Explicit article regeneration reused the historical job or audio")
             results["historical"]["input_sha256"] = options.historical_text_sha256
