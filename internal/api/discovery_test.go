@@ -25,8 +25,9 @@ func TestProductionCatalogDiscovery(t *testing.T) {
 		calls             int
 		valid             bool
 	}{
-		{"ready", 200, "application/json", string(legacy), 1, true},
+		{"server ignores new view", 200, "application/json", string(legacy), 1, true},
 		{"before rollout", 404, "text/plain", "not found", 2, true},
+		{"method unsupported", 405, "text/plain", "method not allowed", 2, true},
 		{"SPA", 200, "text/html; charset=utf-8", "<html>", 2, true},
 		{"invalid", 200, "application/json", "{}", 1, false},
 		{"unavailable", 503, "application/json", "{}", 1, false},
@@ -35,7 +36,7 @@ func TestProductionCatalogDiscovery(t *testing.T) {
 			calls := 0
 			http.DefaultTransport = ticketRoundTrip(func(req *http.Request) (*http.Response, error) {
 				calls++
-				target, status, mime, body := "https://www.ttsbuddy.com/api/v2/voices?view=expanded", tc.status, tc.contentType, tc.body
+				target, status, mime, body := "https://www.ttsbuddy.com/api/v2/voices?view=hosted-v2", tc.status, tc.contentType, tc.body
 				if calls == 2 {
 					target, status, mime, body = config.DefaultTTSAPIBaseURL+"/api/v1/voices", 200, "application/json", string(legacy)
 				}

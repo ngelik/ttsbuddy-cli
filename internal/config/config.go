@@ -67,7 +67,7 @@ func NormalizeLanguageCode(value string) string {
 	return value
 }
 
-const RetiredRussianVoiceMessage = "Your previous Russian voice is no longer available. Please choose Алексей (ru_m) or Ирина (ru_f) to continue."
+const RetiredRussianVoiceMessage = "Your previous Russian voice is no longer available. Choose a current voice from ttsbuddy voices --language ru."
 
 // Recognize retired IDs and old selector keys without accepting these aliases
 // as valid voices for other languages. URL decoding may have changed + to space.

@@ -134,9 +134,7 @@ func TestRussianSpeakRequest(t *testing.T) {
 			result := runCLI(t, env, args...)
 			assertExitCode(t, result, tc.exit)
 			if tc.name == "retired" || tc.name == "alias" {
-				for _, id := range []string{"ru_m", "ru_f"} {
-					assertContains(t, result.Stderr, id, "stderr")
-				}
+				assertContains(t, result.Stderr, "ttsbuddy voices --language ru", "stderr")
 			}
 			if (tc.exit == 0 && posts.Load() != 1) || (tc.exit != 0 && posts.Load() != 0) {
 				t.Errorf("unexpected POST count %d", posts.Load())
@@ -202,7 +200,7 @@ func TestWebRussianVoiceMustBeActive(t *testing.T) {
 		{nil, 1, "temporarily unavailable"},
 		{[]string{"--speed", "0.7"}, 1, "temporarily unavailable"},
 		{[]string{"--voice", "ru_m", "--speed", "0.7"}, 2, "0.8"},
-		{[]string{"--voice", "st_m1"}, 2, "ru_f"},
+		{[]string{"--voice", "st_m1"}, 2, "ttsbuddy voices --language ru"},
 	} {
 		args := append([]string{"web", "https://example.org/story", "--language", "ru_RU"}, tc.flags...)
 		got := runCLI(t, env, args...)
@@ -223,7 +221,7 @@ func TestRussianLegacySelectorsNeverReachCatalog(t *testing.T) {
 			id := style + number
 			for _, alias := range []string{id, "st_" + id, id + "_fast", id + "+a", "st_" + id + "_fast a", id + " ru_RU", id + ":ru", id + "+ru-RU"} {
 				_, _, err := resolveSubmissionVoice(context.Background(), &config.ResolvedConfig{}, alias, "ru_RU", 1.3, false)
-				if err == nil || !strings.Contains(err.Error(), "ru_m") || !strings.Contains(err.Error(), "ru_f") {
+				if err == nil || !strings.Contains(err.Error(), "ttsbuddy voices --language ru") {
 					t.Errorf("no reselection message for %s: %v", alias, err)
 				}
 			}

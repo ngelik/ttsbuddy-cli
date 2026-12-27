@@ -30,6 +30,7 @@ type ResolvedConfig struct {
 	VoiceDefaulted      bool `json:"-"`
 	Language            string
 	Speed               float64
+	SpeedDefaulted      bool `json:"-"`
 	OutputDir           string
 	PollTimeout         string
 	CLISessionExpired   bool
@@ -48,6 +49,7 @@ func Resolve(cfg *Config, flags FlagValues) (*ResolvedConfig, []string) {
 		Voice:               cfg.DefaultVoice,
 		Language:            or(cfg.DefaultLanguage, DefaultLanguage),
 		Speed:               orFloat(cfg.DefaultSpeed, DefaultSpeed),
+		SpeedDefaulted:      cfg.DefaultSpeed == 0 && flags.Speed == nil,
 		OutputDir:           or(cfg.OutputDir, DefaultOutputDir),
 		PollTimeout:         or(cfg.PollTimeout, DefaultPollTimeout),
 	}
@@ -114,6 +116,7 @@ func applyEnv(r *ResolvedConfig) []string {
 	if v := env("SPEED"); v != "" {
 		if speed, err := strconv.ParseFloat(v, 64); err == nil {
 			r.Speed = speed
+			r.SpeedDefaulted = false
 		} else {
 			fallback("SPEED", v, fmt.Sprintf("%.1f", r.Speed))
 		}

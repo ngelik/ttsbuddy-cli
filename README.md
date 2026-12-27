@@ -94,15 +94,17 @@ Use `--language` with `--recommended` for the deployed language or locale defaul
 Hosted selections are checked again before submission. If a saved voice has been
 removed, choose a current ID explicitly. Offline rows never authorize hosted work.
 
-For REST requests, choose a row from the [REST catalog](https://www.ttsbuddy.com/api/v2/voices)
+For REST requests, choose a row from the [REST catalog](https://www.ttsbuddy.com/api/v2/voices?view=hosted-v2)
 and use its `code` and `language_code`. CLI IDs can differ from REST codes.
 
-For Russian, `ttsbuddy voices --language ru` lists Алексей (`ru_m`, default) and
-Ирина (`ru_f`). Both support speeds from 0.8 to 1.5. With no saved voice,
-`ttsbuddy speak "Привет" --language ru` uses Алексей. The spellings `ru-RU` and
-`ru_RU` also send `ru`. If you saved a Russian `st_*` voice, choose a new one
-with `ttsbuddy config set voice ru_m` or `ttsbuddy config set voice ru_f`.
-This keeps your existing speed. Past recordings remain playable.
+Upgrade once from 0.23.0 or earlier for the expanded English and Russian choices.
+Use `brew upgrade ngelik/tap/ttsbuddy`, replace the binary, or rerun the Go
+install command above. Each online invocation checks the current catalog.
+For example, `ttsbuddy voices --language ru --recommended --json` shows the
+current Russian default and its supported speeds. Use `ttsbuddy voices --language ru`
+to choose a replacement for a retired Russian style, then run
+`ttsbuddy config set voice <id>`. This preserves your saved speed, so check
+that the new voice supports it. Past recordings remain playable.
 
 For `speak` and `web`, `--json` prints job details without downloading audio.
 Add `--output file.mp3` to save the file too. The CLI displays public voice IDs

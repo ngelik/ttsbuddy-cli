@@ -48,7 +48,7 @@ func submissionCatalog(ctx context.Context, settings *config.ResolvedConfig, eng
 }
 
 func retiredRussianVoiceError() error {
-	return cliError(2, config.RetiredRussianVoiceMessage, "VOICE_RETIRED", "Use --voice ru_m or --voice ru_f.", false)
+	return cliError(2, config.RetiredRussianVoiceMessage, "VOICE_RETIRED", "Pass the selected ID with --voice.", false)
 }
 
 func russianUnavailableError() error {
@@ -98,11 +98,12 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 			}
 			return "", "", unavailableVoiceError()
 		}
-		if speed != 0 && len(choice.Speeds) > 0 && !slices.Contains(choice.Speeds, speed) {
-			return "", "", speechUsage("speed for %s must be one of %v", choice.ID, choice.Speeds)
-		}
-		if speed != 0 && (speed < *choice.MinSpeed || speed > *choice.MaxSpeed) {
-			return "", "", speechUsage("speed for %s must be between %g and %g", choice.ID, *choice.MinSpeed, *choice.MaxSpeed)
+		if err := validateHostedSpeed(choice, speed); err != nil {
+			// Only replace the built-in default, never a user preference.
+			if !settings.SpeedDefaulted {
+				return "", "", err
+			}
+			settings.Speed = *choice.RecommendedSpeed
 		}
 		if defaulted {
 			return "", language, nil
@@ -143,17 +144,43 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 	return wire, api.CanonicalRetainedLanguageCode(id, language), nil
 }
 
-func resolveWebVoice(ctx context.Context, settings *config.ResolvedConfig, voice string) (string, error) {
+func validateHostedSpeed(choice api.Voice, speed float64) error {
+	if speed == 0 {
+		return nil
+	}
+	if len(choice.Speeds) > 0 && !slices.Contains(choice.Speeds, speed) {
+		return speechUsage("speed for %s must be one of %v", choice.ID, choice.Speeds)
+	}
+	if speed < *choice.MinSpeed || speed > *choice.MaxSpeed {
+		return speechUsage("speed for %s must be between %g and %g", choice.ID, *choice.MinSpeed, *choice.MaxSpeed)
+	}
+	return nil
+}
+
+func resolveWebVoice(ctx context.Context, settings *config.ResolvedConfig, voice string, speed float64) (string, error) {
 	catalog, err := submissionCatalog(ctx, settings, api.IsEnglishVoice(voice))
 	if err != nil {
 		return "", err
 	}
 	id := catalogPublicVoiceID(catalog, voice)
 	wire := catalog.SubmissionVoiceID(id)
-	if wire == "" || (api.IsEnglishVoice(id) && catalog.English != api.EnglishNamed) || !catalogContainsVoice(catalog, id) {
+	if wire == "" || (api.IsEnglishVoice(id) && catalog.English != api.EnglishNamed) {
 		return "", unavailableVoiceError()
 	}
-	return wire, nil
+	// A style can span languages. Preserve the account's language preference
+	// and reject only speeds unsupported by every matching row.
+	err = unavailableVoiceError()
+	for _, row := range catalog.Voices {
+		if row.ID == id {
+			if catalog.Revision == "" {
+				return wire, nil
+			}
+			if err = validateHostedSpeed(row, speed); err == nil {
+				return wire, nil
+			}
+		}
+	}
+	return "", err
 }
 
 func catalogContainsLanguage(catalog *api.HostedCatalog, language string) bool {
@@ -179,10 +206,6 @@ func catalogMatches(catalog *api.HostedCatalog, voice, language string) bool {
 		}
 	}
 	return false
-}
-
-func catalogContainsVoice(catalog *api.HostedCatalog, voice string) bool {
-	return catalog != nil && voice != "" && slices.ContainsFunc(catalog.Voices, func(v api.Voice) bool { return v.ID == voice })
 }
 
 func catalogDefaultsError() error {
