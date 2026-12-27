@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unicodedata
 import uuid
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,13 +35,12 @@ _SAFE_CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 _SAFE_JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _SAFE_IDEMPOTENCY_KEY = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _LANGUAGE_CODE = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z]{2,8})?$")
-_PUBLIC_VOICE = re.compile(r"^voice:([a-z]{2}(?:-[a-z]{2})?)-([a-z0-9]+(?:-[a-z0-9]+)*)$")
+_PUBLIC_VOICE = re.compile(r"^voice:([a-z]{2,3}(?:-[a-z]{2})?)-([a-z0-9]+(?:-[a-z0-9]+)*)$")
+_RUSSIAN_IDS = frozenset({"ru_m", "ru_f"})
+_RETIRED_STYLE = re.compile(r"^(?:st_)?[fm][1-5](?:_fast)?(?:[+ ]a|[+: ](ru(?:[-_]ru)?))?$")
+_RUSSIAN_RESELECTION = "Your previous Russian voice is no longer available. Please choose Алексей (ru_m) or Ирина (ru_f) to continue."
 _STYLE_VOICE_IDS = frozenset({"st_m1", "st_m2", "st_m3", "st_m4", "st_m5", "st_f1", "st_f2", "st_f3", "st_f4", "st_f5"})
-_RETAINED_LANGUAGES = frozenset({
-    "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi",
-    "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "nl", "no", "pl", "pt",
-    "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
-})
+_HOSTED_LANGUAGE = re.compile(r"^[a-z]{2,3}(?:-[a-z]{2})?$")
 
 
 class TTSBuddyError(RuntimeError):
@@ -90,7 +90,7 @@ class TTSBuddyProvider(TTSProvider):
         # the same plugin code under multiple profile scopes in one process.
         self._ctx = ctx
         self._catalog_lock = threading.Lock()
-        self._voice_catalog_cache: dict[str, tuple[tuple[int, ...], list[dict[str, Any]]]] = {}
+        self._catalog_reads: dict[str, Future] = {}
         self._output_lock = threading.Lock()
         self._active_outputs: set[Path] = set()
 
@@ -153,12 +153,12 @@ class TTSBuddyProvider(TTSProvider):
             return False
 
     def list_voices(self) -> list[dict[str, Any]]:
-        """Read the CLI's curated offline voice list; never request ``--all``."""
+        """Refresh public voice choices through the CLI without supplying credentials."""
         try:
             executable = self._resolve_executable()
             if not executable:
                 return []
-            voices = self._offline_voices(executable)
+            voices = self._hosted_voices(executable)
             if voices is None:
                 return []
             mapped: list[dict[str, Any]] = []
@@ -174,7 +174,7 @@ class TTSBuddyProvider(TTSProvider):
                     continue
                 if language and code != language.split("-", 1)[0]:
                     continue
-                if language in ("en-us", "en-gb") and _english_voice_locale(voice) != language:
+                if "-" in language and str(voice.get("locale_code") or "").lower().replace("_", "-") != language:
                     continue
                 seen.add((public_id, code))
                 entry: dict[str, Any] = {
@@ -190,31 +190,31 @@ class TTSBuddyProvider(TTSProvider):
         except Exception:
             return []
 
-    def _offline_voices(self, executable: str) -> Optional[list[dict[str, Any]]]:
-        """Read and cache the selected binary's bundled catalog, without network access."""
+    def _hosted_voices(self, executable: str) -> Optional[list[dict[str, Any]]]:
+        """Share overlapping reads, never a completed snapshot or user credential."""
         with self._catalog_lock:
-            try:
-                info = os.stat(executable)
-                identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-                cached = self._voice_catalog_cache.get(executable)
-                if cached and cached[0] == identity:
-                    return cached[1]
-                result = self._run_cli(
-                    [executable, "--json", "voices", "--offline"],
-                    env=self._child_env(None),
-                    timeout=5,
-                )
-                if result.returncode != 0:
-                    return None
-                payload = self._parse_json(result.stdout)
-                if not isinstance(payload, list):
-                    return None
-                voices = [voice for voice in payload if isinstance(voice, dict)]
-                if voices:
-                    self._voice_catalog_cache[executable] = (identity, voices)
-                return voices
-            except Exception:
-                return None
+            active = self._catalog_reads.get(executable)
+            if active is None:
+                request = self._catalog_reads[executable] = Future()
+        if active is not None:
+            return active.result(timeout=17)
+        voices = None
+        try:
+            result = self._run_cli(
+                [executable, "--json", "voices", "--all"],
+                env=self._child_env(None),
+                timeout=16,
+            )
+            payload = self._parse_json(result.stdout) if result.returncode == 0 else None
+            if isinstance(payload, list) and 0 < len(payload) <= 4096 and all(isinstance(v, dict) for v in payload):
+                voices = payload
+            return voices
+        except Exception:
+            return None
+        finally:
+            with self._catalog_lock:
+                del self._catalog_reads[executable]
+            request.set_result(voices)
 
     @contextmanager
     def _reserve_output(self, path: Path) -> Iterator[None]:
@@ -243,15 +243,16 @@ class TTSBuddyProvider(TTSProvider):
         # Picker IDs are case-insensitive. Preserve saved IDs exactly so that
         # the CLI can compare them with the deployed catalog before submission.
         normalized = selected_voice.lower()
+        legacy = _RETIRED_STYLE.fullmatch(normalized)
+        if legacy and (language == "ru" or legacy.group(1)):
+            raise TTSBuddyError(_RUSSIAN_RESELECTION, code="VOICE_RETIRED")
         public_match = _PUBLIC_VOICE.fullmatch(normalized)
-        if public_match:
-            locale = public_match.group(1)
+        if public_match or normalized in _RUSSIAN_IDS:
+            locale = public_match.group(1) if public_match else "ru"
             language = _language_for_voice(locale, language)
-            voices = self._offline_voices(executable)
+            voices = self._hosted_voices(executable)
             if voices is None:
-                # Current binaries accept public IDs directly. If their local catalog
-                # cannot be read, leave validation to that CLI rather than blocking it.
-                return normalized, language
+                raise TTSBuddyError("Could not refresh TTS Buddy voices. Please retry.", code="CATALOG_UNAVAILABLE")
             for row in voices:
                 if _public_voice_id(row) == normalized:
                     voice_id = row.get("id")
@@ -268,13 +269,19 @@ class TTSBuddyProvider(TTSProvider):
                     "Choose a voice that supports the requested locale.",
                     code="LANGUAGE_UNAVAILABLE",
                 )
-            return normalized, language
+            voices = self._hosted_voices(executable)
+            if voices is None:
+                raise TTSBuddyError("Could not refresh TTS Buddy voices. Please retry.", code="CATALOG_UNAVAILABLE")
+            if any(_public_voice_id(row) == normalized and
+                   (not language or _voice_language_code(row) == language.split("-", 1)[0]) for row in voices):
+                return normalized, language
+            raise TTSBuddyError("Choose an available voice for this language.", code="VOICE_UNAVAILABLE")
 
         # Older Hermes profile settings can contain an ID from the installed CLI's
-        # former catalog. Resolve it through that same offline catalog so this file
+        # former catalog. Resolve it through the current catalog so this file
         # does not need backend-specific aliases.
         if ":" in selected_voice:
-            voices = self._offline_voices(executable)
+            voices = self._hosted_voices(executable)
             if voices is not None:
                 for row in voices:
                     voice_id = row.get("id")
@@ -286,7 +293,7 @@ class TTSBuddyProvider(TTSProvider):
                         language = _language_for_voice(public_match.group(1), language)
                         return voice_id.strip(), language
 
-                # An upgraded binary lists only public IDs offline. Pass the original
+                # An upgraded binary lists only public IDs. Pass the original
                 # selection through so the CLI can verify its exact live catalog ID.
                 saved = re.fullmatch(r"[a-z0-9_-]+:([ab])[fm]_([a-z0-9]+)", normalized)
                 if saved:
@@ -346,6 +353,8 @@ class TTSBuddyProvider(TTSProvider):
             if selected_voice:
                 cli_voice, language = self._resolve_voice_selection(executable, selected_voice, language)
             selected_speed = self._validated_speed(speed)
+            if language == "ru" and selected_speed < 0.8:
+                raise TTSBuddyError("Russian speech speed must be between 0.8 and 1.5.", code="INVALID_SPEED")
 
             with self._reserve_output(final_path), tempfile.TemporaryDirectory(
                 prefix=".ttsbuddy-hermes-", dir=str(final_path.parent)
@@ -599,13 +608,15 @@ class TTSBuddyProvider(TTSProvider):
             value = self._setting("language", "")
         if not isinstance(value, str) or not value.strip():
             return ""
-        normalized = value.strip().lower()
+        normalized = value.strip().lower().replace("_", "-")
+        if normalized == "ru-ru":
+            return "ru"
         if not _LANGUAGE_CODE.fullmatch(normalized):
             raise TTSBuddyError(
                 "language must be a valid language code such as en or fr.",
                 code="INVALID_LANGUAGE",
             )
-        if normalized not in _RETAINED_LANGUAGES and normalized not in {"en-us", "en-gb"}:
+        if not _HOSTED_LANGUAGE.fullmatch(normalized):
             raise TTSBuddyError(
                 "That language is not currently supported. Choose a supported language such as en or fr.",
                 code="LANGUAGE_UNAVAILABLE",
@@ -887,8 +898,11 @@ def _public_voice_id(voice: Mapping[str, Any]) -> Optional[str]:
         return None
     voice_id = value.strip().lower()
     code = _voice_language_code(voice)
-    if code not in _RETAINED_LANGUAGES:
+    if not re.fullmatch(r"[a-z]{2,3}", code):
         return None
+
+    if code == "ru" or voice_id in _RUSSIAN_IDS:
+        return voice_id if code == "ru" and voice_id in _RUSSIAN_IDS else None
 
     match = _PUBLIC_VOICE.fullmatch(voice_id)
     if match:
@@ -961,6 +975,8 @@ def _friendly_error(code: str, server_code: str) -> str:
         return "TTS Buddy authentication is unavailable or was rejected; check this Hermes profile's api_key secret or cli_config_dir."
     if effective in ("USAGE_LIMIT_EXCEEDED", "INACTIVE_SUBSCRIPTION", "NO_API_ACCESS"):
         return "TTS Buddy account access or quota does not allow this request. Check the account manually; this plugin never purchases a plan."
+    if effective == "VOICE_RETIRED":
+        return _RUSSIAN_RESELECTION
     if effective == "RATE_LIMITED":
         return "TTS Buddy rate-limited the request. Wait before starting another request."
     if effective in ("POLL_TIMEOUT", "POLL_INTERRUPTED", "REQUEST_INTERRUPTED", "DOWNLOAD_INTERRUPTED"):

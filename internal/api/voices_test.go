@@ -22,8 +22,12 @@ func legacyEnglishFixtures(prefix, engine string) []map[string]any {
 
 func TestVoiceCapabilitiesUseServiceSpeedContract(t *testing.T) {
 	for _, voice := range CuratedVoices() {
-		if voice.MinSpeed == nil || *voice.MinSpeed != AcceptedSpeedMin {
-			t.Fatalf("%s min speed = %v, want %v", voice.ID, voice.MinSpeed, AcceptedSpeedMin)
+		minimum := AcceptedSpeedMin
+		if IsRussianVoice(voice.ID) {
+			minimum = RussianSpeedMin
+		}
+		if voice.MinSpeed == nil || *voice.MinSpeed != minimum {
+			t.Fatalf("%s min speed = %v, want %v", voice.ID, voice.MinSpeed, minimum)
 		}
 		if voice.MaxSpeed == nil || *voice.MaxSpeed != AcceptedSpeedMax {
 			t.Fatalf("%s max speed = %v, want %v", voice.ID, voice.MaxSpeed, AcceptedSpeedMax)
@@ -95,8 +99,8 @@ func TestCuratedVoices(t *testing.T) {
 			t.Errorf("voice[%d] (%s) has empty Language", i, v.ID)
 		}
 	}
-	if len(voices) != 321 {
-		t.Fatalf("curated catalog contains %d rows, want 321 retained pairs", len(voices))
+	if len(voices) != 313 {
+		t.Fatalf("curated catalog contains %d rows, want 313 retained pairs", len(voices))
 	}
 	if len(FilterVoices(voices, "en", "hosted")) != 28 || len(FilterVoices(voices, "en-US", "hosted")) != 20 || len(FilterVoices(voices, "en-GB", "hosted")) != 8 {
 		t.Fatal("incomplete English voice inventory")
@@ -388,7 +392,7 @@ func TestEnglishPublicIDsAndValidatedSubmissionIDs(t *testing.T) {
 }
 
 func TestHostedCatalogRequiresCompleteNeutralVoicePairs(t *testing.T) {
-	voices := CuratedVoices()
+	voices := curatedNonRussianVoices()
 	raw, err := json.Marshal(map[string]any{"voices": voices, "total_count": len(voices)})
 	if err != nil {
 		t.Fatal(err)
@@ -397,14 +401,14 @@ func TestHostedCatalogRequiresCompleteNeutralVoicePairs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if catalog.English != EnglishNamed || catalog.LanguageDefaults != nil || len(catalog.Voices) != 321 {
+	if catalog.English != EnglishNamed || catalog.LanguageDefaults != nil || len(catalog.Voices) != 311 {
 		t.Fatalf("unexpected neutral catalog: mode=%s defaults=%v rows=%d", catalog.English, catalog.LanguageDefaults != nil, len(catalog.Voices))
 	}
 	counts := map[string]int{}
 	for _, voice := range catalog.Voices {
 		counts[voice.Engine]++
 	}
-	if counts["hosted"] != 321 {
+	if counts["hosted"] != 311 {
 		t.Fatalf("unexpected engine categories: %+v", counts)
 	}
 	if got := catalog.SubmissionVoiceID("voice:en-us-heart"); got != "voice:en-us-heart" {
@@ -422,7 +426,7 @@ func TestHostedCatalogRequiresCompleteNeutralVoicePairs(t *testing.T) {
 }
 
 func TestHostedCatalogAcceptsActivePolicySubsetAndRejectsInvalidRows(t *testing.T) {
-	base := CuratedVoices()
+	base := curatedNonRussianVoices()
 	partial := append([]Voice(nil), base[:len(base)-1]...)
 	partialRaw, err := json.Marshal(map[string]any{"voices": partial, "total_count": len(partial)})
 	if err != nil {

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,4 +236,38 @@ func TestConfigSetVoiceChecksLegacyIDsBeforePersisting(t *testing.T) {
 	checkSaved("voice:en-gb-emma")
 	set(env, "hosted:af_heart", 0)
 	checkSaved("voice:en-us-heart")
+}
+
+func TestRetiredRussianPreferencesRequireExplicitSelection(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".ttsbuddy")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	stale := `{"default_voice":"st_f4","default_language":"ru_RU","default_speed":1.3}`
+	if err := os.WriteFile(path, []byte(stale), 0600); err != nil {
+		t.Fatal(err)
+	}
+	apiSrv := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unexpected API request for retired voice")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	env := envForTest(home, apiSrv, "ttsb_test_key")
+	for _, args := range [][]string{{"speak", "Привет"}, {"config", "set", "voice", "M1+a"}} {
+		r := runCLI(t, env, args...)
+		assertExitCode(t, r, 2)
+		for _, id := range []string{"ru_m", "ru_f"} {
+			assertContains(t, r.Stderr, id, "reselection")
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != stale {
+		t.Fatal("saved preference changed without an explicit replacement")
+	}
+	assertExitCode(t, runCLI(t, env, "config", "set", "voice", "ru_f"), 0)
+	assertContains(t, runCLI(t, env, "config", "get", "voice").Stdout, "ru_f", "new selection")
+	assertContains(t, runCLI(t, env, "config", "get", "speed").Stdout, "1.3", "preserved speed")
+	assertExitCode(t, runCLI(t, env, "config", "set", "language", "uk"), 0)
+	assertExitCode(t, runCLI(t, env, "config", "set", "voice", "st_f4"), 0)
+	assertExitCode(t, runCLI(t, env, "config", "set", "language", "ru-RU"), 2)
 }

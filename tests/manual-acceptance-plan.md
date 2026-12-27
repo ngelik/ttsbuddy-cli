@@ -82,7 +82,7 @@ python3 tests/local_acceptance.py \
   --out "$TB_OUT/local-voice-regression"
 ```
 
-The harness compares the offline and live inventories, renders the English voices returned by the catalogs and a French control, and checks that downloaded bytes match storage and that the returned public voice ID matches the requested ID. It also exercises rejected language/voice pairs and replays an accepted request with its original idempotency key.
+The harness checks the offline and live inventories independently, renders the active English voices and a recommended French control, and checks that downloaded bytes match storage and that the returned public voice ID matches the requested ID. It also exercises rejected language/voice pairs and replays an accepted request with its original idempotency key.
 
 For historical audio, seed an owner-bound copy of an existing English job in the local database and storage. Supply `--historical-id` and `--historical-sha256` from that recording. Include its original input with `--historical-text` and `--historical-text-sha256` to render a fresh recording using a public English voice from the current CLI catalog and verify that the old job still downloads byte-for-byte afterward.
 

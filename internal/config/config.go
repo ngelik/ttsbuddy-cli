@@ -60,11 +60,22 @@ var languagePattern = regexp.MustCompile(`^[a-z][a-z-]{0,6}[a-z]$`)
 // NormalizeLanguageCode preserves regional distinctions except for Russian,
 // whose public voices and request language use one base code.
 func NormalizeLanguageCode(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "ru-ru" || value == "ru_ru" {
+	value = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(value)), "_", "-")
+	if value == "ru-ru" {
 		return "ru"
 	}
 	return value
+}
+
+const RetiredRussianVoiceMessage = "Your previous Russian voice is no longer available. Please choose Алексей (ru_m) or Ирина (ru_f) to continue."
+
+// Recognize retired IDs and old selector keys without accepting these aliases
+// as valid voices for other languages. URL decoding may have changed + to space.
+var retiredRussianStyle = regexp.MustCompile(`(?i)^(?:st_)?[fm][1-5](?:_fast)?(?:[+ ]a|[+: ](ru(?:[-_]ru)?))?$`)
+
+func IsRetiredRussianVoice(voice, language string) bool {
+	matches := retiredRussianStyle.FindStringSubmatch(strings.TrimSpace(voice))
+	return matches != nil && (matches[1] != "" || NormalizeLanguageCode(language) == "ru")
 }
 
 func IsValidLanguageCode(value string) bool {
@@ -318,6 +329,10 @@ func Set(key, value string) error {
 				}
 			}
 			*field = value
+			if (field == &cfg.DefaultVoice || field == &cfg.DefaultLanguage) &&
+				IsRetiredRussianVoice(cfg.DefaultVoice, cfg.DefaultLanguage) {
+				return invalid(RetiredRussianVoiceMessage)
+			}
 		}
 		return true, nil
 	})

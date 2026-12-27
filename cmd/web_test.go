@@ -110,7 +110,7 @@ func TestWebCommandSendsExplicitVoiceLanguageAndSpeed(t *testing.T) {
 			"audio_url": "https://example.amazonaws.com/audio.mp3",
 			"audio": map[string]interface{}{
 				"format": "mp3",
-				"voice":  "st_f3",
+				"voice":  "ru_f",
 				"speed":  1.1,
 			},
 			"meta": map[string]interface{}{
@@ -121,11 +121,11 @@ func TestWebCommandSendsExplicitVoiceLanguageAndSpeed(t *testing.T) {
 	}))
 
 	env := append(envForTest(home, apiSrv, "ttsb_test_key"), "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
-	r := runCLI(t, env, "web", page.URL, "--voice", "st_f3", "--language", "ru", "--speed", "1.1", "--no-download")
+	r := runCLI(t, env, "web", page.URL, "--voice", "ru_f", "--language", "ru", "--speed", "1.1", "--no-download")
 	assertExitCode(t, r, 0)
 
-	if received["voice"] != "st_f3" {
-		t.Fatalf("voice = %v, want st_f3", received["voice"])
+	if received["voice"] != "ru_f" {
+		t.Fatalf("voice = %v, want ru_f", received["voice"])
 	}
 	if received["language"] != "ru" {
 		t.Fatalf("language = %v, want ru", received["language"])
@@ -308,7 +308,7 @@ func TestWebCommandShowsTranslationMetadataFromAsyncSubmit(t *testing.T) {
 	}))
 
 	env := append(envForTest(home, apiSrv, "ttsb_test_key"), "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
-	r := runCLI(t, env, "web", page.URL, "--language", "ru", "--voice", "st_f4", "--no-download", "--timeout", "30s")
+	r := runCLI(t, env, "web", page.URL, "--language", "ru", "--voice", "ru_m", "--no-download", "--timeout", "30s")
 	assertExitCode(t, r, 0)
 	assertContains(t, r.Stderr, "Translated en -> ru", "stderr")
 	if calls < 2 {

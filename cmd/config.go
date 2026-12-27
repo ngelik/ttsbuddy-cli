@@ -71,15 +71,17 @@ var configSetCmd = newCommand("set <key> <value>", "Set a config value", exactAr
 		label, shown = "API key", config.RedactKey(value)
 
 	case "voice":
-		// Public IDs are safe to save offline. Legacy IDs must match the
-		// current catalog before their prefix is discarded.
+		if config.IsRetiredRussianVoice(value, resolvedCfg.Language) {
+			return retiredRussianVoiceError()
+		}
+		// A live response supersedes the bundled set even for familiar IDs.
+		// An offline save of a known public ID never authorizes a submission.
 		publicID := api.CanonicalVoiceID(value)
-		if api.IsEnglishVoice(value) && !strings.EqualFold(strings.TrimSpace(value), publicID) {
-			catalog, err := liveCatalog(cmd.Context(), resolvedCfg.TTSAPIBaseURL)
-			if err != nil {
-				return cliError(1, "could not verify the selected voice against the live catalog", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all or set a public voice ID.", true)
-			}
+		catalog, lookupErr := liveCatalog(cmd.Context(), resolvedCfg.TTSAPIBaseURL)
+		if lookupErr == nil {
 			publicID = catalogPublicVoiceID(catalog, value)
+		} else if publicID == "" || !strings.EqualFold(strings.TrimSpace(value), publicID) {
+			return cliError(1, "could not verify the selected voice against the live catalog", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all or set a public voice ID.", true)
 		}
 		value, shown = publicID, api.PublicVoiceID(publicID)
 		if value == "" {

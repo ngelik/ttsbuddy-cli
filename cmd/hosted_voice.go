@@ -13,14 +13,6 @@ var liveCatalog = func(ctx context.Context, base string) (*api.HostedCatalog, er
 	return api.NewClient("", "", Version).FetchHostedCatalog(ctx, base)
 }
 
-var liveEnglishMode = func(ctx context.Context, base string) (api.EnglishMode, error) {
-	catalog, err := liveCatalog(ctx, base)
-	if err != nil {
-		return "", err
-	}
-	return catalog.English, nil
-}
-
 func isEnglishLanguage(language string) bool {
 	return language == "en" || language == "en-us" || language == "en-gb"
 }
@@ -28,21 +20,7 @@ func isEnglishLanguage(language string) bool {
 // Validate the original input before normalizing it for display. A familiar
 // speaker suffix alone does not authorize an arbitrary catalog prefix.
 func catalogPublicVoiceID(catalog *api.HostedCatalog, selected string) string {
-	if catalog == nil {
-		return ""
-	}
-	if api.IsEnglishVoice(selected) && catalog.SubmissionVoiceID(selected) == "" {
-		return ""
-	}
-	return api.CanonicalVoiceID(selected)
-}
-
-func englishModeForSubmission(ctx context.Context, settings *config.ResolvedConfig) (api.EnglishMode, error) {
-	mode, err := liveEnglishMode(ctx, settings.TTSAPIBaseURL)
-	if err := checkVoiceCatalog(mode, err, true); err != nil {
-		return "", err
-	}
-	return mode, nil
+	return catalog.PublicSelection(selected)
 }
 
 func checkVoiceCatalog(mode api.EnglishMode, err error, english bool) error {
@@ -69,6 +47,14 @@ func submissionCatalog(ctx context.Context, settings *config.ResolvedConfig, eng
 	return catalog, checkVoiceCatalog(mode, err, english)
 }
 
+func retiredRussianVoiceError() error {
+	return cliError(2, config.RetiredRussianVoiceMessage, "VOICE_RETIRED", "Use --voice ru_m or --voice ru_f.", false)
+}
+
+func russianUnavailableError() error {
+	return cliError(1, "Russian speech is temporarily unavailable", "CATALOG_UNAVAILABLE", "Retry when Russian voices are available.", true)
+}
+
 func russianSpeedError() error {
 	return &exitError{code: 2, msg: "speed for ru_m and ru_f must be between 0.8 and 1.5"}
 }
@@ -76,6 +62,9 @@ func russianSpeedError() error {
 func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig, voice, language string,
 	speed float64, defaulted bool) (string, string, error) {
 	language = config.NormalizeLanguageCode(language)
+	if !defaulted && config.IsRetiredRussianVoice(voice, language) {
+		return "", "", retiredRussianVoiceError()
+	}
 	if isRecordedDemo(settings) {
 		language = api.CanonicalRetainedLanguageCode(voice, language)
 		if validSubmissionVoice(settings, voice, language, speed) {
@@ -88,11 +77,43 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 	if err != nil {
 		return "", "", err
 	}
+	if catalog.Revision != "" {
+		if language == "ru" && catalog.LanguageDefaults["ru"].ID != "ru_m" {
+			return "", "", russianUnavailableError()
+		}
+		choice, ok := catalog.DefaultForLanguage(language)
+		if !defaulted {
+			id := catalog.PublicSelection(voice)
+			ok = false
+			for _, row := range api.FilterVoices(catalog.Voices, language, "") {
+				if row.ID == id {
+					choice, ok = row, true
+					break
+				}
+			}
+		}
+		if !ok {
+			if defaulted {
+				return "", "", unavailableLanguageError()
+			}
+			return "", "", unavailableVoiceError()
+		}
+		if speed != 0 && (speed < *choice.MinSpeed || speed > *choice.MaxSpeed) {
+			return "", "", speechUsage("speed for %s must be between %g and %g", choice.ID, *choice.MinSpeed, *choice.MaxSpeed)
+		}
+		if defaulted {
+			return "", language, nil
+		}
+		return catalog.SubmissionVoiceID(choice.ID), choice.LanguageCode, nil
+	}
 	if english {
 		if catalog.English != api.EnglishNamed {
 			return "", "", unavailableVoiceError()
 		}
 	} else {
+		if language == "ru" && catalog.LanguageDefaults["ru"].ID != "ru_m" {
+			return "", "", russianUnavailableError()
+		}
 		selected := api.CanonicalVoiceID(voice)
 		if defaulted {
 			selected = catalog.LanguageDefaults[language].ID
@@ -105,7 +126,7 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 			if catalogContainsLanguage(catalog, language) {
 				return "", language, nil
 			}
-			return "", "", unavailableVoiceError()
+			return "", "", unavailableLanguageError()
 		}
 	}
 	id := catalogPublicVoiceID(catalog, voice)
@@ -161,20 +182,12 @@ func catalogContainsVoice(catalog *api.HostedCatalog, voice string) bool {
 	return catalog != nil && voice != "" && slices.ContainsFunc(catalog.Voices, func(v api.Voice) bool { return v.ID == voice })
 }
 
-func languageDefaultForSubmission(ctx context.Context, base, lang string) (*api.Voice, error) {
-	catalog, err := liveCatalog(ctx, base)
-	if err != nil {
-		return nil, catalogDefaultsError()
-	}
-	deployed, ok := catalog.LanguageDefaults[lang]
-	if !ok {
-		return nil, nil
-	}
-	return &deployed, nil
-}
-
 func catalogDefaultsError() error {
 	return cliError(1, "could not verify the deployed language defaults", "CATALOG_UNAVAILABLE", "Retry ttsbuddy voices --all before submitting.", true)
+}
+
+func unavailableLanguageError() error {
+	return speechUsage("selected language is no longer available; choose a supported language from ttsbuddy voices --all")
 }
 
 func unavailableVoiceError() error {
