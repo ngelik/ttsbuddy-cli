@@ -82,14 +82,18 @@ func TestRuntimeRussianSpeakers(t *testing.T) {
 			_, _ = w.Write(snapshot.Load().([]byte))
 			return
 		}
-		posts.Add(1)
+		n := posts.Add(1)
+		var language any = "ru"
+		if n == 2 {
+			language = nil // web --voice retains account language
+		}
 		var request map[string]any
-		if json.NewDecoder(r.Body).Decode(&request) != nil || request["language"] != "ru" || request["voice"] != third {
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request["language"] != language || request["voice"] != third {
 			t.Error("incorrect voice submission")
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "status": "completed", "job_id": "test-job", "audio_url": sameOriginAudioURL(r)})
 	}))
-	env := append(envForTest(t.TempDir(), server, "ttsb_test_key"), "TTSBUDDY_TTS_API_BASE_URL="+server)
+	env := append(envForTest(t.TempDir(), server, "ttsb_test_key"), "TTSBUDDY_TTS_API_BASE_URL="+server, "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
 	publish := func(idRevision, defaultID string, ids ...string) {
 		var rows []map[string]any
 		for _, id := range ids {
@@ -112,12 +116,86 @@ func TestRuntimeRussianSpeakers(t *testing.T) {
 	assertExitCode(t, speak("1"), 2)
 	assertExitCode(t, speak("1.3"), 2)
 	assertExitCode(t, speak("1.2"), 0)
+	web := func(speed string) cliResult {
+		return runCLI(t, env, "web", "https://example.org", "--voice", third, "--speed", speed, "--no-download")
+	}
+	assertExitCode(t, web("1.3"), 2)
+	assertExitCode(t, web("1.2"), 0)
 	publish("b", "ru_f", "ru_f")
 	r = runCLI(t, env, args...)
 	assertExitCode(t, r, 0)
 	assertContains(t, r.Stdout, "ru_f", "remaining speaker")
 	assertExitCode(t, speak("1.2"), 2)
-	if posts.Load() != 1 {
+	if posts.Load() != 2 {
 		t.Fatalf("got %d submissions", posts.Load())
+	}
+}
+
+func TestRuntimeEnglishAdditions(t *testing.T) {
+	const wire, public, named = "nano:af_snow2", "voice:en-us-snow2", "voice:en-us-ellie"
+	preview := "/audio/samples/catalog-" + strings.Repeat("c", 64) + ".mp3"
+	var snapshot atomic.Value
+	var posts atomic.Int32
+	server := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(snapshot.Load().([]byte))
+			return
+		}
+		i := int(posts.Add(1)) - 1
+		want := []string{wire, named, wire}
+		var body map[string]any
+		if json.NewDecoder(r.Body).Decode(&body) != nil || i >= len(want) || body["language"] != "en" || body["voice"] != want[i] {
+			t.Errorf("unexpected submission %d: %v", i, body)
+		}
+		if body["voice"] == wire && body["speed"] != 1.0 {
+			t.Errorf("unsupported implicit speed %v", body["speed"])
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "status": "completed", "job_id": "test-job", "audio_url": sameOriginAudioURL(r), "audio": map[string]any{"voice": body["voice"]}})
+	}))
+	env := append(envForTest(t.TempDir(), server, "ttsb_test_key"), "TTSBUDDY_TTS_API_BASE_URL="+server, "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
+	run := func(exit int, args ...string) string {
+		t.Helper()
+		r := runCLI(t, env, args...)
+		assertExitCode(t, r, exit)
+		return r.Stdout
+	}
+	publish := func(rev string, ids ...string) {
+		var rows []map[string]any
+		for _, id := range ids {
+			engine := "hosted"
+			if id == wire {
+				engine = "nano"
+			}
+			rows = append(rows, map[string]any{"code": id, "name": "Speaker", "gender": "female", "language": "English", "language_code": "en", "locale_code": "en-us", "engine": engine, "preview_url": preview, "max_speed": 3, "speeds": []float64{1, 1.5}})
+		}
+		raw, err := json.Marshal(map[string]any{"schema_version": 1, "catalog_revision": strings.Repeat(rev, 64), "total_count": len(rows), "voices": rows, "language_defaults": map[string]string{"en": ids[0]}, "locale_defaults": map[string]string{"en-us": ids[0]}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot.Store(raw)
+	}
+	publish("a", wire)
+	args := []string{"voices", "--language", "en-US", "--recommended", "--json"}
+	result := run(0, args...)
+	assertContains(t, result, public, "new public ID")
+	assertContains(t, result, preview, "verified sample")
+	run(0, "config", "set", "voice", wire)
+	assertContains(t, run(0, "config", "get", "voice"), public, "saved selection")
+	speak := []string{"speak", "Hello", "--json", "--no-download"}
+	run(2, "speak", "Hello", "--speed", "1.2", "--no-download")
+	assertContains(t, run(0, speak...), public, "recording ID")
+	publish("b", named, wire)
+	assertContains(t, run(0, args...), named, "updated default")
+	run(2, "web", "https://example.org", "--language", "en", "--voice", named, "--speed", "1.1")
+	run(0, "web", "https://example.org", "--language", "en", "--voice", named, "--no-download")
+	publish("c", named)
+	run(2, speak...)
+	publish("d", named, wire)
+	run(0, speak...)
+	publish("e", public, wire)
+	run(1, "voices", "--all", "--json")
+	run(1, speak...)
+	if posts.Load() != 3 {
+		t.Fatalf("unexpected %d submissions", posts.Load())
 	}
 }

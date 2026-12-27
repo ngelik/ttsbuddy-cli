@@ -22,6 +22,18 @@ var (
 	nanoPreviewPattern = regexp.MustCompile(`^(?:https://www\.ttsbuddy\.com)?/audio/nano-edge/[a-f0-9]{40,64}/[a-z0-9_]+\.mp3$`)
 )
 
+func nanoIdentity(wire string) (id, locale, gender string) {
+	parts := nanoWirePattern.FindStringSubmatch(wire)
+	if parts == nil || len(wire) > 96 {
+		return "", "", ""
+	}
+	locale = "en-us"
+	if parts[1] == "b" {
+		locale = "en-gb"
+	}
+	return "voice:" + locale + "-" + parts[3], locale, parts[2]
+}
+
 func validLabel(value string) bool {
 	return strings.TrimSpace(value) != "" && len(value) <= 256 && !strings.ContainsAny(value, "<>\\") && strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) }) < 0
 }
@@ -59,11 +71,11 @@ func runtimeVoice(row catalogRow) (Voice, string, error) {
 			return Voice{}, "", errRuntimeCatalog
 		}
 	case v.Engine == "nano" && lang == "en":
-		parts := nanoWirePattern.FindStringSubmatch(wire)
-		if parts == nil || (parts[1] == "a" && locale != "en-us") || (parts[1] == "b" && locale != "en-gb") || !strings.EqualFold(parts[2], v.Gender[:1]) {
+		id, expectedLocale, gender := nanoIdentity(wire)
+		if locale != expectedLocale || !strings.EqualFold(gender, v.Gender[:1]) {
 			return Voice{}, "", errRuntimeCatalog
 		}
-		v.ID, v.Engine = "voice:"+locale+"-"+parts[3], "hosted"
+		v.ID, v.Engine = id, "hosted"
 	case v.Engine != "hosted":
 		return Voice{}, "", errRuntimeCatalog
 	case speakerPattern.MatchString(wire):
@@ -88,7 +100,9 @@ func runtimeVoice(row catalogRow) (Voice, string, error) {
 	if v.MinSpeed == nil {
 		v.MinSpeed = defaults.MinSpeed
 	}
-	if v.MaxSpeed == nil {
+	// The hosted catalog can serve clients that support up to 3x.
+	// Keep the intersection with the agent API speed range.
+	if v.MaxSpeed == nil || (*v.MaxSpeed > AcceptedSpeedMax && *v.MaxSpeed <= 3) {
 		v.MaxSpeed = defaults.MaxSpeed
 	}
 	if row["speeds"] != nil {

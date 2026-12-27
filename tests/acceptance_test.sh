@@ -504,6 +504,18 @@ echo ""
 echo "📋 P. POST Tests (${POST_DELAY}s pacing, 5 tests)"
 echo "  ⚠️  Estimated ~$((POST_DELAY * 5))s (~$((POST_DELAY * 5 / 60))min)"
 
+# The config tests exercise arbitrary saved values. For synthesis, use speeds
+# the two selected speakers actually advertise.
+speaker_speed() {
+    jq -er --arg id "$1" --argjson speed "$2" '
+        .[] | select(.language_code == "en" and .id == $id)
+        | if (.min_speed <= $speed and $speed <= .max_speed and
+              (.speeds == null or (.speeds | index($speed) != null)))
+          then $speed else .recommended_speed end' "$TB_OUT/deployed-voices.json"
+}
+tb config set speed "$(speaker_speed "$deployed_voice" 1.25)" >/dev/null 2>&1
+alternate_speed=$(speaker_speed "$alternate_voice" 0.7)
+
 # P.1: file save + --quiet (covers: file output, --quiet suppresses stderr)
 post_test "P.1 speak → file (quiet)" p1 tb speak "Hi" -o "$TB_OUT/t1.mp3" --quiet
 file_exists=false
@@ -547,7 +559,7 @@ post_test "P.4 speak -f .md" p4 tb speak -f "$TB_OUT/test.md" -o "$TB_OUT/t4.mp3
 if is_audio_file "$TB_OUT/t4.mp3"; then pass "P.4 markdown audio"; else fail "P.4 markdown audio" "missing or invalid MP3"; fi
 
 # P.5: stdout + custom voice/speed (covers: -o -, -v, -s, --idempotency-key)
-if post_with_retry p5 "$TB_OUT/t5.mp3" tb speak "Yo" -v "$alternate_voice" -s 0.7 -o - &&
+if post_with_retry p5 "$TB_OUT/t5.mp3" tb speak "Yo" -v "$alternate_voice" -s "$alternate_speed" -o - &&
     is_audio_file "$TB_OUT/t5.mp3"; then
     pass "P.5 stdout + retained voice + speed"
 else

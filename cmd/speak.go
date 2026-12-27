@@ -66,8 +66,8 @@ func init() {
 	f := speakCmd.Flags()
 	f.StringVarP(&speakFile, "file", "f", "", "read text from file")
 	f.BoolVar(&speakRaw, "raw", false, "skip markdown preprocessing")
-	speechFlags(speakCmd, "voice ID (English default: voice:en-us-heart)",
-		"narration language code (e.g. en, fr, de, ja, ko)", "speed 0.5-1.5 (ru_m/ru_f: 0.8-1.5, default: 1.2)")
+	speechFlags(speakCmd, "voice ID from ttsbuddy voices (defaults to the saved or current language choice)",
+		"narration language code (e.g. en, fr, de, ja, ko)", "speed 0.5-1.5 within the supported range for this voice (default: 1.2 if available)")
 }
 
 func speechFlags(cmd *cobra.Command, voice, language, speed string) {
@@ -157,6 +157,8 @@ func speechSettings(cmd *cobra.Command, web bool) (*config.ResolvedConfig, error
 	auth := jobAuthError(cfg)
 	if cfg != nil && (!web || auth == nil) {
 		applyOutputFlags(cmd, cfg, speakOutputDir, speakTimeout)
+		// Web omits speed unless explicitly supplied, preserving account preferences.
+		cfg.SpeedDefaulted = cfg.SpeedDefaulted && !web && !cmd.Flags().Changed("speed")
 	}
 	if !web && cfg != nil {
 		changed := cmd.Flags().Changed
@@ -221,7 +223,7 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 
 	ctx, stop := jobContext()
 	defer stop()
-	req := api.SpeakRequest{Text: text, Voice: voice, Speed: speed, Language: target}
+	req := api.SpeakRequest{Text: text, Voice: voice, Speed: resolved.Speed, Language: target}
 	return submitSpeech(ctx, resolved, req, language, fromStdin)
 }
 

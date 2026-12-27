@@ -257,9 +257,7 @@ func TestRetiredRussianPreferencesRequireExplicitSelection(t *testing.T) {
 	for _, args := range [][]string{{"speak", "Привет"}, {"config", "set", "voice", "M1+a"}} {
 		r := runCLI(t, env, args...)
 		assertExitCode(t, r, 2)
-		for _, id := range []string{"ru_m", "ru_f"} {
-			assertContains(t, r.Stderr, id, "reselection")
-		}
+		assertContains(t, r.Stderr, "ttsbuddy voices --language ru", "reselection")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != stale {
 		t.Fatal("saved preference changed without an explicit replacement")

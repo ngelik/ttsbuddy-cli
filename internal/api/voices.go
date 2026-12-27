@@ -147,6 +147,11 @@ func PublicVoiceID(id string) string {
 	if publicID, ok := englishVoiceID(id); ok {
 		return publicID
 	}
+	// Project recordings from newly published Nano speakers without a
+	// catalog fetch. Only a live catalog can authorize a new request.
+	if publicID, _, _ := nanoIdentity(id); publicID != "" {
+		return publicID
+	}
 	if namespace, value, ok := strings.Cut(id, ":"); ok &&
 		(namespace != "voice" || strings.Contains(value, ":")) {
 		return "unknown"
@@ -355,7 +360,7 @@ func normalizeFilterValue(value string) string {
 
 func withVoiceCapabilities(voice Voice) Voice {
 	minSpeed := AcceptedSpeedMin
-	if IsRussianVoice(voice.ID) {
+	if voice.LanguageCode == "ru" || IsRussianVoice(voice.ID) {
 		minSpeed = RussianSpeedMin
 	}
 	voice.MinSpeed = &minSpeed

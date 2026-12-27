@@ -75,7 +75,7 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 	case req.Language != "" && (!isRecordedDemo(resolved) || req.Voice != ""):
 		req.Voice, req.Language, err = resolveSubmissionVoice(ctx, resolved, req.Voice, req.Language, req.Speed, req.Voice == "")
 	case req.Voice != "":
-		req.Voice, err = resolveWebVoice(ctx, resolved, req.Voice)
+		req.Voice, err = resolveWebVoice(ctx, resolved, req.Voice, req.Speed)
 	}
 	if err != nil {
 		return err

@@ -152,7 +152,7 @@ func TestEnglishSubmissionPreservesExactCatalogSpelling(t *testing.T) {
 		if err != nil || got != wireID {
 			t.Errorf("submission for %q = %q, %v", input, got, err)
 		}
-		got, err = resolveWebVoice(context.Background(), &config.ResolvedConfig{}, input)
+		got, err = resolveWebVoice(context.Background(), &config.ResolvedConfig{}, input, 0)
 		if err != nil || got != wireID {
 			t.Errorf("web voice for %q = %q, %v", input, got, err)
 		}
