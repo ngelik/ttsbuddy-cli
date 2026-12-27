@@ -56,7 +56,7 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 	}
 	if changed("speed") {
 		req.Speed = speakSpeed
-		if (api.IsRussianVoice(api.CanonicalVoiceID(req.Voice)) || req.Language == "ru") && req.Speed < api.RussianSpeedMin {
+		if api.IsRussianVoice(api.CanonicalVoiceID(req.Voice)) && req.Speed < api.RussianSpeedMin {
 			return russianSpeedError()
 		}
 		if err := validateSpeechSpeed(req.Speed); err != nil {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -53,9 +54,8 @@ func runtimeVoice(row catalogRow) (Voice, string, error) {
 	}
 	v.LanguageCode, v.LocaleCode, v.ID, v.IsDefault = lang, locale, wire, false
 	switch {
-	case lang == "ru":
-		expected, ok := russianVoices[wire]
-		if !ok || locale != "ru" || v.Engine != "hosted" || v.PreviewURL != expected.PreviewURL || !v.IsPremium || v.Gender != expected.Gender || rowValue[int](row, "sample_rate") != 24000 {
+	case IsRussianVoice(wire):
+		if lang != "ru" || v.Engine != "hosted" {
 			return Voice{}, "", errRuntimeCatalog
 		}
 	case v.Engine == "nano" && lang == "en":
@@ -70,7 +70,7 @@ func runtimeVoice(row catalogRow) (Voice, string, error) {
 		if !strings.HasPrefix(wire, "voice:"+locale+"-") {
 			return Voice{}, "", errRuntimeCatalog
 		}
-	case canonicalHostedStyleVoiceID(wire) != wire || locale != lang || lang == "en":
+	case canonicalHostedStyleVoiceID(wire) != wire || locale != lang || lang == "en" || lang == "ru":
 		return Voice{}, "", errRuntimeCatalog
 	}
 	// Never publish provider paths, model digests or arbitrary origins.
@@ -91,8 +91,25 @@ func runtimeVoice(row catalogRow) (Voice, string, error) {
 	if v.MaxSpeed == nil {
 		v.MaxSpeed = defaults.MaxSpeed
 	}
+	if row["speeds"] != nil {
+		if len(v.Speeds) == 0 || len(v.Speeds) > 32 {
+			return Voice{}, "", errRuntimeCatalog
+		}
+		for i, speed := range v.Speeds {
+			if speed < *v.MinSpeed || speed > *v.MaxSpeed || slices.Contains(v.Speeds[:i], speed) {
+				return Voice{}, "", errRuntimeCatalog
+			}
+		}
+		if v.RecommendedSpeed != nil && !slices.Contains(v.Speeds, *v.RecommendedSpeed) {
+			return Voice{}, "", errRuntimeCatalog
+		}
+	}
 	if v.RecommendedSpeed == nil {
-		v.RecommendedSpeed = defaults.RecommendedSpeed
+		recommended := min(*v.MaxSpeed, max(*v.MinSpeed, *defaults.RecommendedSpeed))
+		if len(v.Speeds) != 0 && !slices.Contains(v.Speeds, recommended) {
+			recommended = v.Speeds[0]
+		}
+		v.RecommendedSpeed = &recommended
 	}
 	if *v.MinSpeed < *defaults.MinSpeed || *v.MaxSpeed > AcceptedSpeedMax || *v.MinSpeed > *v.RecommendedSpeed || *v.RecommendedSpeed > *v.MaxSpeed {
 		return Voice{}, "", errRuntimeCatalog
@@ -149,8 +166,7 @@ func parseRuntimeCatalog(rows []catalogRow, revision string, defaults map[string
 	if localeDefaults != nil && (len(localeDefaults) != len(locales) || len(catalog.LocaleDefaults) != len(locales)) {
 		return nil, errRuntimeCatalog
 	}
-	if len(defaults) != len(languages) || len(catalog.LanguageDefaults) != len(languages) ||
-		(languages["ru"] && (catalog.LanguageDefaults["ru"].ID != "ru_m" || !pairs["ru:ru_f"])) {
+	if len(defaults) != len(languages) || len(catalog.LanguageDefaults) != len(languages) {
 		return nil, errRuntimeCatalog
 	}
 	return catalog, nil

@@ -78,7 +78,7 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 		return "", "", err
 	}
 	if catalog.Revision != "" {
-		if language == "ru" && catalog.LanguageDefaults["ru"].ID != "ru_m" {
+		if language == "ru" && catalog.LanguageDefaults["ru"].ID == "" {
 			return "", "", russianUnavailableError()
 		}
 		choice, ok := catalog.DefaultForLanguage(language)
@@ -97,6 +97,9 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 				return "", "", unavailableLanguageError()
 			}
 			return "", "", unavailableVoiceError()
+		}
+		if speed != 0 && len(choice.Speeds) > 0 && !slices.Contains(choice.Speeds, speed) {
+			return "", "", speechUsage("speed for %s must be one of %v", choice.ID, choice.Speeds)
 		}
 		if speed != 0 && (speed < *choice.MinSpeed || speed > *choice.MaxSpeed) {
 			return "", "", speechUsage("speed for %s must be between %g and %g", choice.ID, *choice.MinSpeed, *choice.MaxSpeed)

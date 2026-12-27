@@ -12,20 +12,21 @@ import (
 
 // Voice represents a TTS voice.
 type Voice struct {
-	IsDefault        bool     `json:"is_default,omitempty"`
-	ID               string   `json:"id"`
-	Name             string   `json:"name"`
-	Gender           string   `json:"gender"`
-	Language         string   `json:"language"`
-	LanguageCode     string   `json:"language_code,omitempty"`
-	LocaleCode       string   `json:"locale_code,omitempty"`
-	Engine           string   `json:"engine,omitempty"`
-	Accent           string   `json:"accent,omitempty"`
-	PreviewURL       string   `json:"preview_url,omitempty"`
-	IsPremium        bool     `json:"is_premium,omitempty"`
-	MinSpeed         *float64 `json:"min_speed,omitempty"`
-	MaxSpeed         *float64 `json:"max_speed,omitempty"`
-	RecommendedSpeed *float64 `json:"recommended_speed,omitempty"`
+	IsDefault        bool      `json:"is_default,omitempty"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Gender           string    `json:"gender"`
+	Language         string    `json:"language"`
+	LanguageCode     string    `json:"language_code,omitempty"`
+	LocaleCode       string    `json:"locale_code,omitempty"`
+	Engine           string    `json:"engine,omitempty"`
+	Accent           string    `json:"accent,omitempty"`
+	PreviewURL       string    `json:"preview_url,omitempty"`
+	IsPremium        bool      `json:"is_premium,omitempty"`
+	MinSpeed         *float64  `json:"min_speed,omitempty"`
+	MaxSpeed         *float64  `json:"max_speed,omitempty"`
+	Speeds           []float64 `json:"speeds,omitempty"`
+	RecommendedSpeed *float64  `json:"recommended_speed,omitempty"`
 }
 
 // Accepted speed metadata is shared by the agent API and provider adapter.
@@ -293,6 +294,12 @@ func SortVoices(voices []Voice) {
 	slices.SortStableFunc(voices, func(a, b Voice) int {
 		if a.Language != b.Language {
 			return cmp.Compare(a.Language, b.Language)
+		}
+		if a.IsDefault != b.IsDefault {
+			if a.IsDefault {
+				return -1
+			}
+			return 1
 		}
 		if (a.ID == "ru_m") != (b.ID == "ru_m") {
 			if a.ID == "ru_m" {
