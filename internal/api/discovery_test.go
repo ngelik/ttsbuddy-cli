@@ -35,7 +35,7 @@ func TestProductionCatalogDiscovery(t *testing.T) {
 			calls := 0
 			http.DefaultTransport = ticketRoundTrip(func(req *http.Request) (*http.Response, error) {
 				calls++
-				target, status, mime, body := "https://www.ttsbuddy.com/api/v2/voices", tc.status, tc.contentType, tc.body
+				target, status, mime, body := "https://www.ttsbuddy.com/api/v2/voices?view=expanded", tc.status, tc.contentType, tc.body
 				if calls == 2 {
 					target, status, mime, body = config.DefaultTTSAPIBaseURL+"/api/v1/voices", 200, "application/json", string(legacy)
 				}

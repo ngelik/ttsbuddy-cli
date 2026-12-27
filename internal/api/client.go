@@ -420,7 +420,7 @@ func (c *Client) FetchHostedCatalog(ctx context.Context, base string) (*HostedCa
 	return ParseHostedCatalog(raw)
 }
 
-const compatibleCatalogURL = "https://www.ttsbuddy.com/api/v2/voices"
+const compatibleCatalogURL = "https://www.ttsbuddy.com/api/v2/voices?view=expanded"
 
 var errCatalogRouteMissing = errors.New("compatible voice catalog route is unavailable")
 

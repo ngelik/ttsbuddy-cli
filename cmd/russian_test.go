@@ -176,7 +176,7 @@ func TestRussianReleaseCatalog(t *testing.T) {
 			continue
 		}
 		check(rows, "313")
-		check(rows[:312], "")
+		check(rows[:312], "312")
 		rows[312] = rows[311]
 		check(rows, "")
 	}
@@ -200,7 +200,8 @@ func TestWebRussianVoiceMustBeActive(t *testing.T) {
 		message string
 	}{
 		{nil, 1, "temporarily unavailable"},
-		{[]string{"--speed", "0.7"}, 2, "0.8"},
+		{[]string{"--speed", "0.7"}, 1, "temporarily unavailable"},
+		{[]string{"--voice", "ru_m", "--speed", "0.7"}, 2, "0.8"},
 		{[]string{"--voice", "st_m1"}, 2, "ru_f"},
 	} {
 		args := append([]string{"web", "https://example.org/story", "--language", "ru_RU"}, tc.flags...)

@@ -72,3 +72,52 @@ func TestRuntimeCatalogRefresh(t *testing.T) {
 		t.Errorf("unexpected %d submissions", posts.Load())
 	}
 }
+
+func TestRuntimeRussianSpeakers(t *testing.T) {
+	const third = "voice:ru-olga"
+	var snapshot atomic.Value
+	var posts atomic.Int32
+	server := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(snapshot.Load().([]byte))
+			return
+		}
+		posts.Add(1)
+		var request map[string]any
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request["language"] != "ru" || request["voice"] != third {
+			t.Error("incorrect voice submission")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "status": "completed", "job_id": "test-job", "audio_url": sameOriginAudioURL(r)})
+	}))
+	env := append(envForTest(t.TempDir(), server, "ttsb_test_key"), "TTSBUDDY_TTS_API_BASE_URL="+server)
+	publish := func(idRevision, defaultID string, ids ...string) {
+		var rows []map[string]any
+		for _, id := range ids {
+			rows = append(rows, map[string]any{"code": id, "name": id, "gender": "female", "language": "Russian", "language_code": "ru", "locale_code": "ru", "engine": "hosted", "preview_url": "/audio/samples/catalog-" + strings.Repeat("c", 64) + ".mp3", "min_speed": 1.1, "max_speed": 1.3, "speeds": []float64{1.1, 1.2}})
+		}
+		raw, err := json.Marshal(map[string]any{"schema_version": 1, "catalog_revision": strings.Repeat(idRevision, 64), "total_count": len(rows), "voices": rows, "language_defaults": map[string]string{"ru": defaultID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot.Store(raw)
+	}
+	publish("a", third, "ru_m", "ru_f", third)
+	args := []string{"voices", "--language", "ru", "--recommended", "--json"}
+	r := runCLI(t, env, args...)
+	assertExitCode(t, r, 0)
+	assertContains(t, r.Stdout, third, "new default")
+	speak := func(speed string) cliResult {
+		return runCLI(t, env, "speak", "Привет", "--language", "ru", "--voice", third, "--speed", speed, "--no-download")
+	}
+	assertExitCode(t, speak("1"), 2)
+	assertExitCode(t, speak("1.3"), 2)
+	assertExitCode(t, speak("1.2"), 0)
+	publish("b", "ru_f", "ru_f")
+	r = runCLI(t, env, args...)
+	assertExitCode(t, r, 0)
+	assertContains(t, r.Stdout, "ru_f", "remaining speaker")
+	assertExitCode(t, speak("1.2"), 2)
+	if posts.Load() != 1 {
+		t.Fatalf("got %d submissions", posts.Load())
+	}
+}

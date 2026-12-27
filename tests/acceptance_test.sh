@@ -53,14 +53,15 @@ post_with_retry() {
     "$@" >"$output" 2>"$TB_OUT/_stderr"
 }
 
-# The active catalog contains exactly two Russian speakers.
+# Live releases may add, rename or retire Russian speakers independently.
 deployed_catalog_count() {
     jq -er '
         def russian_speakers:
-            [.[] | select(.language_code == "ru")] | sort_by(.id)
-            | map(.id) == ["ru_f", "ru_m"]
-            and all(.[]; .locale_code == "ru" and .min_speed == 0.8 and .max_speed == 1.5
-                and .is_premium == true and .preview_url == ("/audio/samples/" + (.id|sub("_";"-")) + ".mp3"));
+            [.[] | select(.language_code == "ru")]
+            | length > 0 and all(.[];
+                (.id | test("^(ru_[mf]|voice:ru-[a-z0-9-]+)$"))
+                and (.locale_code | test("^ru(-[a-z]{2})?$"))
+                and (.preview_url | test("^/audio/samples/[A-Za-z0-9_-]+[.]mp3([?]v=[a-f0-9]{8,64})?$")));
         select(
             length > 0 and length <= 4096 and russian_speakers
             and all(.[]; .engine == "hosted" and (.name | length > 0)
@@ -571,12 +572,11 @@ echo ""
 
 echo "📋 W. Webpage Tests"
 
-RUSSIAN_VOICES=(ru_m ru_f)
-RANDOM_RUSSIAN_VOICE="${RUSSIAN_VOICES[$((RANDOM % ${#RUSSIAN_VOICES[@]}))]}"
-echo "    🎲 Russian target voice: $RANDOM_RUSSIAN_VOICE"
+RUSSIAN_VOICE=$(jq -er '[.[] | select(.language_code == "ru")] | (map(select(.is_default))[0] // .[0]).id' "$TB_OUT/deployed-voices.json") || exit 1
+echo "    Russian target voice: $RUSSIAN_VOICE"
 
 if post_with_retry w1 "$TB_OUT/web-ru.json" tb web "https://www.ttsbuddy.com/docs/" \
-    --language ru --voice "$RANDOM_RUSSIAN_VOICE" --json --no-download --timeout 10m &&
+    --language ru --voice "$RUSSIAN_VOICE" --json --no-download --timeout 10m &&
     jq -e '.audio_url or .status_url' "$TB_OUT/web-ru.json" >/dev/null 2>&1; then
     pass "W.1 docs webpage to Russian"
 else
