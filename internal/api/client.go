@@ -105,6 +105,18 @@ func parseJobResponse(resp *http.Response, requested string) (*TTSResponse, int,
 			requested != "" && requested != r.JobID) {
 		return nil, status, ErrJobIdentity
 	}
+	// Neither transport nor JSON may shorten the other polling floor.
+	// Keep generic error parsing and submission retries unchanged.
+	if r != nil {
+		if status == http.StatusAccepted || (requested != "" && status >= 400) {
+			if floor := RetryAfterHeader(resp); floor > 0 && (r.RetryAfterSeconds == nil || floor > *r.RetryAfterSeconds) {
+				r.RetryAfterSeconds = &floor
+			}
+		}
+		if requested == "" {
+			r.Poll = nil // Only a status GET can adjust backoff.
+		}
+	}
 	return r, status, err
 }
 
@@ -504,7 +516,7 @@ func parseResponse(resp *http.Response) (*TTSResponse, int, error) {
 	failure := ""
 	if len(data) > maxResponseSize {
 		failure = fmt.Sprintf("response too large (>%dMB, HTTP %d)", maxResponseSize>>20, status)
-	} else if parseErr := json.Unmarshal(data, &r); parseErr != nil {
+	} else if parseErr := decodeTTSResponse(data, status, &r); parseErr != nil {
 		if status < 400 {
 			return nil, status, fmt.Errorf("parsing response (status %d): %w", status, parseErr)
 		}
