@@ -74,6 +74,12 @@ func runWeb(cmd *cobra.Command, rawURL string) error {
 		_, _, err = resolveSubmissionVoice(ctx, resolved, config.DefaultVoiceForLanguage(req.Language), req.Language, req.Speed, true)
 	case req.Language != "" && (!isRecordedDemo(resolved) || req.Voice != ""):
 		req.Voice, req.Language, err = resolveSubmissionVoice(ctx, resolved, req.Voice, req.Language, req.Speed, req.Voice == "")
+		if err == nil && req.Voice != "" {
+			// Webpage retries compare the original request body. After checking
+			// the exact locale, keep v0.24's base language for a pinned speaker
+			// and the full locale in identityLanguage for the idempotency key.
+			req.Language, _, _ = strings.Cut(req.Language, "-")
+		}
 	case req.Voice != "":
 		req.Voice, err = resolveWebVoice(ctx, resolved, req.Voice, req.Speed)
 	}

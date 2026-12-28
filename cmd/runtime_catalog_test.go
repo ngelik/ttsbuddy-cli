@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ngelik/ttsbuddy-cli/internal/api"
 )
 
 // Keep one HTTP server and one installed command across additions, renames,
@@ -23,11 +25,7 @@ func TestRuntimeCatalogRefresh(t *testing.T) {
 		}
 		n := posts.Add(1)
 		var body map[string]any
-		target := "ga"
-		if n == 3 {
-			target = "ga-ie" // an explicit region stays pinned on the wire
-		}
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body["language"] != target {
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["language"] != "ga" {
 			t.Error("incorrect request language")
 		}
 		expected := []any{nil, "voice:ga-ie-liam", "voice:ga-ie-aoife"}
@@ -222,12 +220,28 @@ func TestRuntimeRegionalTarget(t *testing.T) {
 		}
 		n := posts.Add(1)
 		var body map[string]any
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body["language"] != "es-mx" || (n == 1 && body["voice"] != nil) || (n == 2 && body["voice"] != mexico) {
-			t.Errorf("unexpected regional submission %v", body)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		target := "es-mx"
+		if n >= 4 {
+			// v0.24.0 paired the validated speaker with its base language in
+			// the webpage body, but included the requested locale in the key.
+			target = "es"
+			key := api.GenerateFromContent("https://example.org\nReadable article text for the web command test.", mexico, 1.2, "es-mx")
+			if r.Header.Get("Idempotency-Key") != key {
+				t.Error("webpage retry changed the v0.24.0 idempotency key")
+			}
+		}
+		pinned := n == 2 || n >= 4
+		if body["language"] != target || (pinned && body["voice"] != mexico) || (!pinned && body["voice"] != nil) ||
+			(n >= 3 && body["source"] != "webpage") {
+			t.Errorf("unexpected regional submission %d: %v", n, body)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "status": "completed", "job_id": "test-job", "audio_url": sameOriginAudioURL(r)})
 	}))
-	env := append(envForTest(t.TempDir(), server, "ttsb_test_key"), "TTSBUDDY_TTS_API_BASE_URL="+server)
+	env := append(envForTest(t.TempDir(), server, "ttsb_test_key"), "TTSBUDDY_TTS_API_BASE_URL="+server, "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
 	for target, expected := range map[string]string{"es": spain, "es_MX": mexico} {
 		r := runCLI(t, env, "voices", "--language", target, "--recommended", "--json")
 		assertExitCode(t, r, 0)
@@ -237,7 +251,13 @@ func TestRuntimeRegionalTarget(t *testing.T) {
 	assertExitCode(t, runCLI(t, env, speak...), 0)
 	assertExitCode(t, runCLI(t, env, append(speak, "--voice", mexico)...), 0)
 	assertExitCode(t, runCLI(t, env, append(speak, "--voice", spain)...), 2)
-	if posts.Load() != 2 {
+	web := []string{"web", "https://example.org", "--language", "es-MX", "--speed", "1.2", "--no-download"}
+	assertExitCode(t, runCLI(t, env, web...), 0)
+	assertExitCode(t, runCLI(t, env, append(web, "--voice", spain)...), 2)
+	for range 2 {
+		assertExitCode(t, runCLI(t, env, append(web, "--voice", mexico)...), 0)
+	}
+	if posts.Load() != 5 {
 		t.Fatalf("unexpected %d submissions", posts.Load())
 	}
 }
