@@ -94,10 +94,19 @@ Use `--language` with `--recommended` for the deployed language or locale defaul
 Hosted selections are checked again before submission. If a saved voice has been
 removed, choose a current ID explicitly. Offline rows never authorize hosted work.
 
-For REST requests, choose a row from the [REST catalog](https://www.ttsbuddy.com/api/v2/voices?view=hosted-v2)
-and use its `code` and `language_code`. CLI IDs can differ from REST codes.
+Online discovery reads the [public V1 catalog](https://www.ttsbuddy.com/api/v1/voices)
+without credentials. To browse all Spanish speakers, use `ttsbuddy voices --language es`.
+For the current Mexican Spanish default, use
+`ttsbuddy voices --language es-mx --recommended --json`.
+Use that same region with `--language` when submitting your selected speaker.
 
-Upgrade once from 0.23.0 or earlier for the expanded English and Russian choices.
+For REST, send the matching row’s `code` as `voice` together with its
+`language_code` or exact `locale_code` as `language`. Some CLI IDs differ from
+REST codes. To follow the service default, send the target language or region
+without `voice`. Look up the current choice in `language_defaults` for a base
+language or `locale_defaults` for a region.
+
+Upgrade from 0.24.0 or earlier to keep using online discovery after V2 retires.
 Use `brew upgrade ngelik/tap/ttsbuddy`, replace the binary, or rerun the Go
 install command above. Each online invocation checks the current catalog.
 For example, `ttsbuddy voices --language ru --recommended --json` shows the

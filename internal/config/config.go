@@ -17,7 +17,7 @@ import (
 const (
 	ConfigDirEnv         = "TTSBUDDY_CONFIG_DIR"
 	DefaultAPIURL        = "https://www.ttsbuddy.com/v1/agent-tts"
-	DefaultTTSAPIBaseURL = "https://tts.api.prod.ttsbuddy.website"
+	DefaultTTSAPIBaseURL = "https://www.ttsbuddy.com"
 	DefaultVoice         = "voice:en-us-heart"
 	DefaultLanguage      = "en"
 	DefaultSpeed         = 1.2

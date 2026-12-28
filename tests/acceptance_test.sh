@@ -70,8 +70,7 @@ deployed_catalog_count() {
                 and .min_speed >= 0.5 and .max_speed <= 1.5
                 and .min_speed <= .recommended_speed and .recommended_speed <= .max_speed)
             and (unique_by([.id, .language_code]) | length) == length
-            and (all(.[]; .is_default != true) or
-                (group_by(.language_code) | all(.[]; map(select(.is_default == true)) | length == 1)))
+            and (group_by(.language_code) | all(.[]; map(select(.is_default == true)) | length == 1))
             and any(.[]; .language_code == "en")
         ) | length
     '
@@ -584,10 +583,11 @@ echo ""
 
 echo "📋 W. Webpage Tests"
 
-RUSSIAN_VOICE=$(jq -er '[.[] | select(.language_code == "ru")] | (map(select(.is_default))[0] // .[0]).id' "$TB_OUT/deployed-voices.json") || exit 1
+RUSSIAN_VOICE=$(jq -er '[.[] | select(.language_code == "ru" and .is_default)] | if length == 1 then .[0].id else error("Expected one deployed Russian default") end' "$TB_OUT/deployed-voices.json") || exit 1
 echo "    Russian target voice: $RUSSIAN_VOICE"
 
-if post_with_retry w1 "$TB_OUT/web-ru.json" tb web "https://www.ttsbuddy.com/docs/" \
+# Exercise a short public docs article so release checks stay bounded as the index grows.
+if post_with_retry w1 "$TB_OUT/web-ru.json" tb web "https://www.ttsbuddy.com/docs/about/corrections-policy" \
     --language ru --voice "$RUSSIAN_VOICE" --json --no-download --timeout 10m &&
     jq -e '.audio_url or .status_url' "$TB_OUT/web-ru.json" >/dev/null 2>&1; then
     pass "W.1 docs webpage to Russian"

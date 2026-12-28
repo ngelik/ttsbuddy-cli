@@ -175,7 +175,7 @@ func englishVoiceID(id string) (string, bool) {
 }
 
 // CuratedVoices returns the offline-friendly curated voice list.
-// Use /api/v2/voices to confirm current availability.
+// Use /api/v1/voices to confirm current availability.
 func CuratedVoices() []Voice {
 	voices := curatedNonRussianVoices()
 	for _, id := range []string{"ru_m", "ru_f"} {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -405,6 +406,13 @@ func CopyBounded(dst io.Writer, src io.Reader, maxBytes int64) (int64, error) {
 
 // Public catalogs use a separate client without a bearer credential.
 func (c *Client) FetchVoices(ctx context.Context, base string) ([]Voice, error) {
+	if strings.TrimRight(base, "/") == config.DefaultTTSAPIBaseURL {
+		catalog, err := c.FetchHostedCatalog(ctx, base)
+		if err != nil {
+			return nil, err
+		}
+		return catalog.Voices, nil
+	}
 	raw, err := c.fetchVoiceResponse(ctx, base)
 	if err != nil {
 		return nil, err
@@ -417,12 +425,8 @@ func (c *Client) FetchHostedCatalog(ctx context.Context, base string) (*HostedCa
 	if err != nil {
 		return nil, err
 	}
-	return ParseHostedCatalog(raw)
+	return parseHostedCatalog(raw, strings.TrimRight(base, "/") == config.DefaultTTSAPIBaseURL)
 }
-
-const compatibleCatalogURL = "https://www.ttsbuddy.com/api/v2/voices?view=hosted-v2"
-
-var errCatalogRouteMissing = errors.New("compatible voice catalog route is unavailable")
 
 func (c *Client) fetchVoiceResponse(ctx context.Context, base string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -436,12 +440,8 @@ func (c *Client) fetchVoiceResponse(ctx context.Context, base string) (json.RawM
 		client.CheckRedirect = stopRedirect
 	}
 	base = strings.TrimRight(base, "/")
-	// Fall back only on a missing route in production.
-	if !CandidateAudioEnabled() && base == config.DefaultTTSAPIBaseURL {
-		data, err := c.readVoiceResponse(ctx, client, compatibleCatalogURL)
-		if !errors.Is(err, errCatalogRouteMissing) {
-			return data, err
-		}
+	if base == config.DefaultTTSAPIBaseURL {
+		client.CheckRedirect = stopRedirect
 	}
 	return c.readVoiceResponse(ctx, client, base+"/api/v1/voices")
 }
@@ -459,13 +459,13 @@ func (c *Client) readVoiceResponse(ctx context.Context, client *http.Client, voi
 	}
 	defer closeBody(resp.Body)
 
-	status := resp.StatusCode
-	html := status == 200 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html")
-	if voiceURL == compatibleCatalogURL && (oneOf(status, 404, 405) || html) {
-		return nil, errCatalogRouteMissing
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("voice API returned status %d", resp.StatusCode)
 	}
-	if status != 200 {
-		return nil, fmt.Errorf("voice API returned status %d", status)
+	if voiceURL == config.DefaultTTSAPIBaseURL+"/api/v1/voices" {
+		if mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+			return nil, errRuntimeCatalog
+		}
 	}
 	data, err := readBounded(resp.Body, maxResponseSize)
 	if err != nil {

@@ -108,7 +108,7 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 		if defaulted {
 			return "", language, nil
 		}
-		return catalog.SubmissionVoiceID(choice.ID), choice.LanguageCode, nil
+		return catalog.SubmissionVoiceID(choice.ID), language, nil
 	}
 	if english {
 		if catalog.English != api.EnglishNamed {
