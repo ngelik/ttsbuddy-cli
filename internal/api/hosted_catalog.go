@@ -327,10 +327,16 @@ func canonicalHostedVoices() []Voice {
 	return voices
 }
 
-// ParseHostedCatalog accepts only the complete neutral catalog. Older clients
-// are served a negotiated legacy response at the API boundary.
+// ParseHostedCatalog also accepts older catalogs from custom endpoints.
 func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
+	return parseHostedCatalog(raw, false)
+}
+
+func parseHostedCatalog(raw json.RawMessage, publicV1 bool) (*HostedCatalog, error) {
 	var envelope struct {
+		Codes            []string                   `json:"supported_language_codes"`
+		Labels           []string                   `json:"languages"`
+		Grades           []string                   `json:"quality_grades"`
 		LocaleDefaults   map[string]string          `json:"locale_defaults"`
 		Schema           json.RawMessage            `json:"schema_version"`
 		Revision         json.RawMessage            `json:"catalog_revision"`
@@ -347,6 +353,20 @@ func ParseHostedCatalog(raw json.RawMessage) (*HostedCatalog, error) {
 	if json.Unmarshal(rows, &wireRows) != nil || len(wireRows) == 0 || len(wireRows) > 4096 ||
 		envelope.Total != nil && *envelope.Total != len(wireRows) {
 		return nil, fmt.Errorf("hosted voice catalog is incomplete or inconsistent")
+	}
+	if publicV1 {
+		// A partial or rolled-back public response must not silently select a
+		// bundled default. Custom and candidate endpoints can still use legacy formats.
+		if !isEnvelope || envelope.Schema == nil || envelope.LocaleDefaults == nil ||
+			len(envelope.Labels) == 0 || envelope.Grades == nil ||
+			len(envelope.Codes) != len(envelope.LanguageDefaults) || !slices.IsSorted(envelope.Codes) {
+			return nil, errRuntimeCatalog
+		}
+		for i, code := range envelope.Codes {
+			if _, ok := envelope.LanguageDefaults[code]; !ok || (i > 0 && envelope.Codes[i-1] == code) {
+				return nil, errRuntimeCatalog
+			}
+		}
 	}
 	if envelope.Schema != nil || envelope.Revision != nil {
 		var revision string

@@ -566,13 +566,11 @@ SPEED="$(printf '%s' "$CHOICE" | jq -er '.[0].recommended_speed // empty')"
 ```
 
 To select another language, change `LANGUAGE` and repeat discovery with the
-same CLI binary. Language availability is versioned: for example, the v0.19.0
-catalog does not list Norwegian, while a newer catalog may. Use only a voice
-returned by the installed CLI for the requested language, with the matching
-`--language` flag. If the query returns no voice, stop or update to a release
-whose catalog lists it; do not guess an ID or copy one from a different CLI or
-catalog version. The service does not currently advertise a universal default
-voice ID for every language, so do not assume a language-default mapping.
+same CLI binary. Use a base language such as `es` for all its speakers or
+an exact locale such as `es-mx` for a regional choice. The online
+`--recommended` result follows the current default for that target.
+Keep the original target in `--language`. If a requested region or saved
+speaker is unavailable, ask the user to choose again before submitting.
 
 Set voice, language, and speed explicitly when reproducibility matters.
 `speak` resolves flags, environment, local configuration, then built-in defaults
@@ -833,21 +831,24 @@ Content-Type: application/json
 Idempotency-Key: <stable key for this logical request>
 ```
 
-REST voice discovery is versioned separately from the CLI catalog. Read the
-[REST voice catalog](https://www.ttsbuddy.com/api/v1/voices) and choose a row
-from `.voices[]` that matches the requested speaker and locale. Use that row's
-`.code` as `voice` and its matching `.language_code` as `language`. The current
-REST voice catalog does not advertise speed fields, so omit `speed` unless the
-REST API documentation lists an accepted value for the selected voice. Do not
-reuse the CLI `id` or language-default behavior from section 4 in a REST
-request. If REST returns no matching row, do not guess an ID or borrow one from
-another CLI/catalog version.
+Read the [public V1 voice catalog](https://www.ttsbuddy.com/api/v1/voices)
+without credentials. Online CLI discovery uses the same data. Select a
+`.voices[]` row by `.language_code` for a base target or `.locale_code` for an
+exact region. Send its `.code` as `voice` together with that target as
+`language`. Shared codes can occur in more than one language. CLI `id` values
+can differ from REST codes. Omit `speed` unless the value is supported.
+
+To follow the default for new text, send the target as `language` and omit
+`voice`. To pin the current default, read `language_defaults` for a base
+language or `locale_defaults` for a regional target, then match the returned
+code and target in the same snapshot. If no row matches, stop and refresh
+discovery. Preserve already accepted requests for retries.
 
 After selecting one REST catalog row, set these variables from that same row:
 
 ```sh
 REST_VOICE_CODE="${REST_VOICE_CODE:?Set from the selected row .code}"
-REST_LANGUAGE_CODE="${REST_LANGUAGE_CODE:?Set from the same row .language_code}"
+REST_LANGUAGE_CODE="${REST_LANGUAGE_CODE:?Use the same row .language_code or exact .locale_code}"
 jq -n --arg text "Original text to narrate" --arg voice "$REST_VOICE_CODE" \
   --arg language "$REST_LANGUAGE_CODE" \
   '{text: $text, voice: $voice, language: $language}'

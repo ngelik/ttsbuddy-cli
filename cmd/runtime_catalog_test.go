@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ngelik/ttsbuddy-cli/internal/api"
 )
 
 // Keep one HTTP server and one installed command across additions, renames,
@@ -196,6 +198,66 @@ func TestRuntimeEnglishAdditions(t *testing.T) {
 	run(1, "voices", "--all", "--json")
 	run(1, speak...)
 	if posts.Load() != 3 {
+		t.Fatalf("unexpected %d submissions", posts.Load())
+	}
+}
+
+func TestRuntimeRegionalTarget(t *testing.T) {
+	const mexico, spain = "voice:es-mx-noa", "voice:es-es-noa"
+	var posts atomic.Int32
+	server := startMockAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schema_version": 1, "catalog_revision": strings.Repeat("f", 64), "total_count": 2,
+				"language_defaults": map[string]string{"es": spain},
+				"locale_defaults":   map[string]string{"es-mx": mexico, "es-es": spain},
+				"voices": []map[string]string{
+					{"code": spain, "name": "Noa", "gender": "female", "language": "Spanish", "language_code": "es", "locale_code": "es-es", "engine": "hosted"},
+					{"code": mexico, "name": "Noa", "gender": "female", "language": "Spanish", "language_code": "es", "locale_code": "es-mx", "engine": "hosted"},
+				},
+			})
+			return
+		}
+		n := posts.Add(1)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		target := "es-mx"
+		if n >= 4 {
+			// v0.24.0 paired the validated speaker with its base language in
+			// the webpage body, but included the requested locale in the key.
+			target = "es"
+			key := api.GenerateFromContent("https://example.org\nReadable article text for the web command test.", mexico, 1.2, "es-mx")
+			if r.Header.Get("Idempotency-Key") != key {
+				t.Error("webpage retry changed the v0.24.0 idempotency key")
+			}
+		}
+		pinned := n == 2 || n >= 4
+		if body["language"] != target || (pinned && body["voice"] != mexico) || (!pinned && body["voice"] != nil) ||
+			(n >= 3 && body["source"] != "webpage") {
+			t.Errorf("unexpected regional submission %d: %v", n, body)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "status": "completed", "job_id": "test-job", "audio_url": sameOriginAudioURL(r)})
+	}))
+	env := append(envForTest(t.TempDir(), server, "ttsb_test_key"), "TTSBUDDY_TTS_API_BASE_URL="+server, "TTSBUDDY_TEST_FAKE_WEB_ARTICLE=1")
+	for target, expected := range map[string]string{"es": spain, "es_MX": mexico} {
+		r := runCLI(t, env, "voices", "--language", target, "--recommended", "--json")
+		assertExitCode(t, r, 0)
+		assertContains(t, r.Stdout, expected, "recommended speaker")
+	}
+	speak := []string{"speak", "Hola", "--language", "es-MX", "--no-download"}
+	assertExitCode(t, runCLI(t, env, speak...), 0)
+	assertExitCode(t, runCLI(t, env, append(speak, "--voice", mexico)...), 0)
+	assertExitCode(t, runCLI(t, env, append(speak, "--voice", spain)...), 2)
+	web := []string{"web", "https://example.org", "--language", "es-MX", "--speed", "1.2", "--no-download"}
+	assertExitCode(t, runCLI(t, env, web...), 0)
+	assertExitCode(t, runCLI(t, env, append(web, "--voice", spain)...), 2)
+	for range 2 {
+		assertExitCode(t, runCLI(t, env, append(web, "--voice", mexico)...), 0)
+	}
+	if posts.Load() != 5 {
 		t.Fatalf("unexpected %d submissions", posts.Load())
 	}
 }

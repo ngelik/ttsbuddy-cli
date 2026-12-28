@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -173,9 +174,21 @@ func TestRussianReleaseCatalog(t *testing.T) {
 			check(rows, "")
 			continue
 		}
-		check(rows, "313")
-		check(rows[:312], "312")
-		rows[312] = rows[311]
+		// The legacy snapshot has no complete default map. Require one
+		// advertised default per language on every new public release.
+		check(rows, "")
+		seen := make(map[string]bool)
+		for i, row := range rows {
+			rows[i].IsDefault = !seen[row.LanguageCode]
+			seen[row.LanguageCode] = true
+		}
+		n := len(rows)
+		check(rows, strconv.Itoa(n))
+		check(rows[:n-1], strconv.Itoa(n-1))
+		rows[n-1].IsDefault = true
+		check(rows, "")
+		rows[n-1] = rows[n-2]
+		rows[n-1].IsDefault = false
 		check(rows, "")
 	}
 }
