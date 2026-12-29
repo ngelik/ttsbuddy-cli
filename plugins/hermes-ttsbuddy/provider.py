@@ -38,7 +38,7 @@ _LANGUAGE_CODE = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z]{2,8})?$")
 _PUBLIC_VOICE = re.compile(r"^voice:([a-z]{2,3}(?:-[a-z]{2})?)-([a-z0-9]+(?:-[a-z0-9]+)*)$")
 _RUSSIAN_IDS = frozenset({"ru_m", "ru_f"})
 _RETIRED_STYLE = re.compile(r"^(?:st_)?[fm][1-5](?:_fast)?(?:[+ ]a|[+: ](ru(?:[-_]ru)?))?$")
-_RUSSIAN_RESELECTION = "Your previous Russian voice is no longer available. Please choose Алексей (ru_m) or Ирина (ru_f) to continue."
+_RUSSIAN_RESELECTION = "Your previous Russian voice is no longer available. Please choose an available Russian voice to continue."
 _STYLE_VOICE_IDS = frozenset({"st_m1", "st_m2", "st_m3", "st_m4", "st_m5", "st_f1", "st_f2", "st_f3", "st_f4", "st_f5"})
 _HOSTED_LANGUAGE = re.compile(r"^[a-z]{2,3}(?:-[a-z]{2})?$")
 
@@ -352,9 +352,10 @@ class TTSBuddyProvider(TTSProvider):
             cli_voice = selected_voice
             if selected_voice:
                 cli_voice, language = self._resolve_voice_selection(executable, selected_voice, language)
-            selected_speed = self._validated_speed(speed)
-            if language == "ru" and selected_speed < 0.8:
-                raise TTSBuddyError("Russian speech speed must be between 0.8 and 1.5.", code="INVALID_SPEED")
+            if speed is not None:
+                speed = self._validated_speed(speed)
+                if language == "ru" and speed < 0.8:
+                    raise TTSBuddyError("Choose a speed between 0.8 and 1.5 for this voice.", code="INVALID_SPEED")
 
             with self._reserve_output(final_path), tempfile.TemporaryDirectory(
                 prefix=".ttsbuddy-hermes-", dir=str(final_path.parent)
@@ -365,11 +366,13 @@ class TTSBuddyProvider(TTSProvider):
                     "--json",
                     "--execution-context", "agent",
                     "speak", "-",
-                    "--speed", format_speed(selected_speed),
                     "--idempotency-key", request_key,
                     "--output", staged_audio,
                     "--timeout", f"{poll_seconds}s",
                 ]
+                # An explicit speed overrides the CLI's per-speaker default.
+                if speed is not None:
+                    argv.extend(("--speed", format_speed(speed)))
                 if cli_voice:
                     argv.extend(("--voice", cli_voice))
                 if language:
@@ -624,8 +627,7 @@ class TTSBuddyProvider(TTSProvider):
         return normalized
 
     @staticmethod
-    def _validated_speed(speed: Optional[float]) -> float:
-        value = 1.0 if speed is None else speed
+    def _validated_speed(value: float) -> float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise TTSBuddyError("TTS Buddy speed must be between 0.5 and 1.5.", code="INVALID_SPEED")
         resolved = float(value)
@@ -901,8 +903,8 @@ def _public_voice_id(voice: Mapping[str, Any]) -> Optional[str]:
     if not re.fullmatch(r"[a-z]{2,3}", code):
         return None
 
-    if code == "ru" or voice_id in _RUSSIAN_IDS:
-        return voice_id if code == "ru" and voice_id in _RUSSIAN_IDS else None
+    if voice_id in _RUSSIAN_IDS:
+        return voice_id if code == "ru" else None
 
     match = _PUBLIC_VOICE.fullmatch(voice_id)
     if match:
@@ -924,8 +926,8 @@ def _public_voice_id(voice: Mapping[str, Any]) -> Optional[str]:
             return f"voice:{locale}-{slug}"
         return None
 
-    # Keep non-English style IDs supported by existing Hermes profiles.
-    if voice_id in _STYLE_VOICE_IDS:
+    # Named Russian speakers use the catalog path above. Russian styles are retired.
+    if code != "ru" and voice_id in _STYLE_VOICE_IDS:
         return voice_id
     return None
 

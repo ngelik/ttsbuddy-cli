@@ -877,7 +877,7 @@ class ProviderTests(unittest.TestCase):
                 with self.assertRaises(TTSBuddyError) as caught:
                     self._synthesize(voice=alias)
                 self.assertEqual(caught.exception.code, "VOICE_RETIRED")
-                self.assertIn("ru_f", str(caught.exception))
+                self.assertIn("choose an available Russian voice", str(caught.exception))
             with self.assertRaises(TTSBuddyError):
                 self._synthesize(voice="ru_m", language="en")
             with self.assertRaises(TTSBuddyError):
@@ -887,6 +887,45 @@ class ProviderTests(unittest.TestCase):
         argv = self._calls()[-1]["argv"]
         for flag, expected in [("--voice", "ru_f"), ("--language", "ru"), ("--speed", "1.3")]:
             self.assertEqual(argv[argv.index(flag) + 1], expected)
+
+    def test_runtime_russian_speaker_can_be_added_renamed_and_retired(self):
+        self.settings["language"] = "ru_RU"
+        speaker = {"id": "voice:ru-olga", "name": "Ольга", "language_code": "ru", "locale_code": "ru"}
+        rows = [
+            {"id": "ru_m", "language_code": "ru"},
+            {"id": "ru_f", "language_code": "ru"},
+            {"id": "st_m1", "language_code": "ru"},
+            {"id": "voice:fr-fr-invalid", "language_code": "ru"},
+            speaker,
+        ]
+        with mock.patch.object(self.provider, "_hosted_voices", return_value=rows):
+            resolve = self.provider._resolve_voice_selection
+            self.assertEqual([v["id"] for v in self.provider.list_voices()], ["ru_m", "ru_f", "voice:ru-olga"])
+            self.assertEqual(resolve("cli", "voice:ru-olga", "ru"), ("voice:ru-olga", "ru"))
+            with self.assertRaises(TTSBuddyError) as mismatch:
+                resolve("cli", "voice:ru-olga", "fr")
+            self.assertEqual(mismatch.exception.code, "LANGUAGE_UNAVAILABLE")
+            speaker["name"] = "Оля"
+            self.assertEqual(self.provider.list_voices()[-1], {"id": "voice:ru-olga", "display": "Оля"})
+            rows.remove(speaker)
+            with self.assertRaises(TTSBuddyError) as retired:
+                resolve("cli", "voice:ru-olga", "ru")
+            self.assertEqual(retired.exception.code, "VOICE_UNAVAILABLE")
+
+    def test_new_speaker_uses_cli_speed_default_unless_explicit(self):
+        rows = [{"id": "voice:ru-olga", "language_code": "ru", "locale_code": "ru", "speeds": [1.1, 1.2]}]
+        with mock.patch.object(self.provider, "_hosted_voices", return_value=rows), \
+                self._call_env(FAKE_MODE="success"), profile_scope("alpha", {"TTSBUDDY_API_KEY": "ttsb_alpha"}):
+            with self.assertRaises(TTSBuddyError) as invalid:
+                self._synthesize(voice="voice:ru-olga", speed=0.7)
+            self.assertEqual(invalid.exception.code, "INVALID_SPEED")
+            self._synthesize(voice="voice:ru-olga")
+            self._synthesize(path=self.root / "explicit.mp3", voice="voice:ru-olga", speed=1.1)
+        first, second = (call["argv"] for call in self._calls())
+        self.assertEqual(first[first.index("--voice") + 1], "voice:ru-olga")
+        self.assertEqual(first[first.index("--language") + 1], "ru")
+        self.assertNotIn("--speed", first)
+        self.assertEqual(second[second.index("--speed") + 1], "1.1")
 
     def test_runtime_irish_addition_default_and_retirement(self):
         self.settings["language"] = "ga_IE"
@@ -955,6 +994,7 @@ class ProviderTests(unittest.TestCase):
                 self._synthesize(path=self.root / f"default-{language}.mp3", language=language)
                 argv = self._calls()[-1]["argv"]
                 self.assertNotIn("--voice", argv)
+                self.assertNotIn("--speed", argv)
                 self.assertEqual(argv[argv.index("--language") + 1], language.lower())
             for language, voice in (("en-US", "voice:en-gb-emma"), ("fr", "voice:en-us-heart")):
                 with self.assertRaises(TTSBuddyError) as error:
