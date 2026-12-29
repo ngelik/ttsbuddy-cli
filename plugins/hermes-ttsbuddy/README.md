@@ -8,26 +8,17 @@ The picker now reads the current hosted catalog each time it opens. New language
 renamed speakers and retired choices appear on refresh. Update the CLI once for
 runtime discovery, then reopen the picker when the catalog changes.
 
-## What changed in 0.2.3
-
-Russian speech uses Алексей (`ru_m`, default) or Ирина (`ru_f`) at 0.8× to 1.5×.
-If you saved a Russian style voice, choose one of these two voices before submitting.
-Run `ttsbuddy voices --offline --language ru` on the Hermes host. If either voice
-is missing, update the CLI and reopen the picker.
-
-## What changed in 0.2.2
-
-- Browse voices offline. Changing the profile language reuses the bundled catalog. Replacing the CLI reloads it on the next lookup.
-- Select Norwegian speakers and see language-specific names for multilingual style IDs. Existing settings, voice preferences and credentials stay in place.
-- Overlapping calls to the same MP3 destination on one provider instance stop before a second submission. Another destination is a separate request, even with identical text.
-- Recovery checks the returned job ID before saving the MP3. If the service cannot confirm a job was saved, stop and contact support.
+To check the current speakers for a language, run
+`ttsbuddy voices --language ru --json` on the Hermes host, substituting your
+language code. If a saved Russian style has retired, select a current speaker
+before submitting. The picker accepts new named speakers and keeps active saved IDs.
 
 ## Install
 
-Use Hermes 0.21.7 or newer and the [latest TTS Buddy CLI](https://github.com/ngelik/ttsbuddy-cli/releases/latest) on the machine that runs Hermes. See the [installation guide](https://www.ttsbuddy.com/docs/developers/hermes-plugin). Once the Hermes catalog lists 0.2.4, install by name.
+Use Hermes 0.21.7 or newer and [TTS Buddy CLI 0.25.0](https://github.com/ngelik/ttsbuddy-cli/releases/tag/v0.25.0) or newer on the machine that runs Hermes. See the [installation guide](https://www.ttsbuddy.com/docs/developers/hermes-plugin). Use the reviewed source pin in the guide until your Hermes catalog lists 0.2.4 or newer. With an updated catalog, install by name.
 
 ```bash
-ttsbuddy --version
+ttsbuddy version
 hermes plugins install ttsbuddy --enable
 hermes plugins doctor ttsbuddy
 ```
@@ -43,7 +34,6 @@ Set the global TTS provider and voice in the Hermes profile's `config.yaml`:
 ```yaml
 tts:
   provider: ttsbuddy
-  speed: 1.0
 ```
 
 The plugin's ordinary per-profile settings live under `plugins.entries.ttsbuddy.settings`:
@@ -85,11 +75,11 @@ Readiness uses local `doctor` checks. The picker stays empty if discovery fails.
 Check connectivity and your language filter, then refresh. The CLI's bundled
 `--offline` inventory remains available for reference.
 
-Each speech call runs one `speak` process with a fresh idempotency key. CLI 0.21.2 checks the live voice catalog before submission, polls only pending jobs, and downloads completed audio. New synthesis uses account allowance. Transport retries are handled by the CLI. A second speech call can create another billable job. Use recovery instead when a download fails or a link expires.
+Each speech call runs one `speak` process with a fresh idempotency key. The CLI checks the live voice catalog before submission, polls only pending jobs, and downloads completed audio. New synthesis uses account allowance. Transport retries are handled by the CLI. A second speech call can create another billable job. Use recovery instead when a download fails or a link expires.
 
 ## Audio and recovery
 
-The CLI downloads MP3. Hermes 0.21.7 can convert that artifact to Opus for voice-bubble platforms; the provider does not stream PCM. When another output format is requested, the saved file is still MP3 and uses an `.mp3` filename. TTS Buddy supports speed from `0.5` through `1.5`.
+The CLI downloads MP3. Hermes 0.21.7 can convert that artifact to Opus for voice-bubble platforms; the provider does not stream PCM. When another output format is requested, the saved file is still MP3 and uses an `.mp3` filename. Omit `tts.speed` to use the CLI profile or speaker default. Explicit speeds must be within `0.5` through `1.5` and supported by the selected speaker.
 
 The provider stages and verifies the MP3, publishes it without replacing an existing MP3, and checks that the reported path and byte count match. Hermes 0.21.7 stages synthesis beside an existing requested output, so a failed synthesis preserves that existing file. On successful delivery, Hermes may still replace the requested path, and MP3-to-Opus conversion may write a same-stem `.ogg`. **Use the default timestamped output or provide a fresh, unique output path and stem on every call.**
 
