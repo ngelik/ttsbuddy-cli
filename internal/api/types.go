@@ -27,6 +27,7 @@ const jobPersistenceNoRetryInstruction = "Do NOT retry with the same Idempotency
 
 // SpeakRequest is the POST body for agent-tts.
 type SpeakRequest struct {
+	SpeechOptions
 	Text            string         `json:"text"`
 	Voice           string         `json:"voice,omitempty"`
 	Speed           float64        `json:"speed,omitempty"`
@@ -121,14 +122,15 @@ type APIError struct {
 
 // Meta contains request metadata.
 type Meta struct {
-	RequestID        string `json:"request_id"`
-	ProcessingTimeMs *int   `json:"processing_time_ms,omitempty"`
-	APIVersion       string `json:"api_version"`
-	Source           string `json:"source,omitempty"`
-	SourceURL        string `json:"source_url,omitempty"`
-	SourceLanguage   string `json:"source_language,omitempty"`
-	TargetLanguage   string `json:"target_language,omitempty"`
-	Translated       *bool  `json:"translated,omitempty"`
+	SpeechControls   *SpeechSummary `json:"speech_controls,omitempty"`
+	RequestID        string         `json:"request_id"`
+	ProcessingTimeMs *int           `json:"processing_time_ms,omitempty"`
+	APIVersion       string         `json:"api_version"`
+	Source           string         `json:"source,omitempty"`
+	SourceURL        string         `json:"source_url,omitempty"`
+	SourceLanguage   string         `json:"source_language,omitempty"`
+	TargetLanguage   string         `json:"target_language,omitempty"`
+	Translated       *bool          `json:"translated,omitempty"`
 }
 
 // APIResponseError wraps an API error response as a Go error.

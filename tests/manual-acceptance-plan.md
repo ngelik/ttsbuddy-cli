@@ -4,6 +4,32 @@
 
 Use the Homebrew-installed binary in an isolated test home so the test does not mutate the operator's real `~/.ttsbuddy` config. Validate both product behavior and README/help alignment.
 
+## Release acceptance
+
+Run one approved live dispatch on the exact release commit after reconciling
+the QA account, outstanding reservations and remaining test budget. Use a
+completed direct REST recording from the same QA account and current billing
+month for the read-only ownership and allowance check. Keep the API key in
+the existing Actions secret. Never supply a download URL or credential as input.
+
+```bash
+gh workflow run ci.yml --repo ngelik/ttsbuddy-cli --ref main \
+  -f live_acceptance=true -f acceptance_job_id="$QA_ACCOUNT_JOB_UUID"
+```
+
+Allow at least three included minutes or an unlimited plan. The dispatch
+checks five text cases capped at 0.2 minutes each and one translated webpage
+capped at 1.5 minutes. This includes English and Russian automatic narration,
+a Russian pause, English pitch and ordinary English. Expect at least 6½
+minutes of pacing. Count failures and uncertain jobs against the budget until
+reconciled. Do not run additional standalone live tests for the release.
+
+After success, tag the same commit within four hours of dispatch start.
+The tag workflow verifies the successful live job and replays the same six
+requests against completed jobs only. It cannot initiate synthesis. A changed
+credential, payload or webpage can prevent replay. Stop and reconcile before
+any repeat dispatch.
+
 ## Setup
 
 Use a dedicated shell session with isolated paths:

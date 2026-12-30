@@ -77,6 +77,10 @@ Check connectivity and your language filter, then refresh. The CLI's bundled
 
 Each speech call runs one `speak` process with a fresh idempotency key. The CLI checks the live voice catalog before submission, polls only pending jobs, and downloads completed audio. New synthesis uses account allowance. Transport retries are handled by the CLI. A second speech call can create another billable job. Use recovery instead when a download fails or a link expires.
 
+## English and Russian delivery
+
+The native provider forwards the voice, language and speed. For automatic delivery or manual edits, use CLI v0.26.0+ directly if your agent may run it. Start with `ttsbuddy capabilities --language ru --json` and `ttsbuddy speak --help`. Choose the delivery path before submitting to avoid a second recording.
+
 ## Audio and recovery
 
 The CLI downloads MP3. Hermes 0.21.7 can convert that artifact to Opus for voice-bubble platforms; the provider does not stream PCM. When another output format is requested, the saved file is still MP3 and uses an `.mp3` filename. Omit `tts.speed` to use the CLI profile or speaker default. Explicit speeds must be within `0.5` through `1.5` and supported by the selected speaker.

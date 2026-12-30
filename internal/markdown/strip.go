@@ -11,11 +11,13 @@ type rule struct {
 	replacement string
 }
 
+var fencedCode = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile("(?s)```[\\s\\S]*?```") })
+
 // Compile only for Markdown inputs. Block rules run before inline syntax.
 var rules = sync.OnceValue(func() []rule {
 	compile := regexp.MustCompile
 	return []rule{
-		{compile("(?s)```[\\s\\S]*?```"), ""},
+		{fencedCode(), ""},
 		{compile(`</?[a-zA-Z][^>]*>`), ""},
 		{compile(`!\[[^\]]*\]\([^)]+\)`), ""},
 		{compile(`\[([^\]]+)\]\([^)]+\)`), "$1"},
@@ -32,6 +34,19 @@ var rules = sync.OnceValue(func() []rule {
 		{compile(`\n{3,}`), "\n\n"},
 	}
 })
+
+// StripNarration preserves verse and dialogue boundaries, including line
+// breaks that the inline emphasis rules can otherwise consume. Strip fenced
+// code across lines first so code is never read as a passage.
+func StripNarration(input string) string {
+	input = strings.ReplaceAll(strings.ReplaceAll(input, "\r\n", "\n"), "\r", "\n")
+	input = fencedCode().ReplaceAllString(input, "")
+	lines := strings.Split(input, "\n")
+	for i, line := range lines {
+		lines[i] = Strip(line)
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
 
 // Strip reduces Markdown to text suitable for narration.
 func Strip(input string) string {

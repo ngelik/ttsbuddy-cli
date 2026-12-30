@@ -9,14 +9,14 @@ make build              # Build binary to bin/ttsbuddy
 make test               # Run unit tests (deterministic, no network)
 make lint               # Run golangci-lint (requires GOPATH/bin on PATH)
 make tools              # Install golangci-lint and goreleaser
-make test-acceptance    # Run acceptance tests (requires TTSBUDDY_API_KEY)
+make check-actions-pinned  # Check GitHub Actions references
 make release-snapshot   # Build all platforms locally (install with: make tools)
 ```
 
 ## Architecture
 
 ```
-cmd/                    # Cobra commands (speak, voices, status, config, version)
+cmd/                    # Cobra commands (speak, voices, capabilities, status, config, version)
 internal/
 ├── api/                # HTTP client, response types, retry, idempotency, voices
 ├── config/             # ~/.ttsbuddy/config.json, precedence resolution, last-job
@@ -85,13 +85,13 @@ requirement. Do not tag or publish until the release checks below pass.
 
 ## API Contract
 
-Source of truth: `docs/agent-tts-api-v1.md` and `docs/cli-implementation-guide.md` in the tts-study-buddy repo.
+Source of truth: `content/agentic-openapi.json` and `docs-site/docs/developers/{api-reference,cli}.md` in the tts-study-buddy repo.
 
 - POST `/v1/agent-tts` — submit TTS, returns 200 (sync) or 202 (async)
 - GET `/v1/agent-tts?id=<job_id>` — poll status
-- Production base URL: `https://ttsbuddy.com/v1/agent-tts`
+- Production base URL: `https://www.ttsbuddy.com/v1/agent-tts`
 - Auth: `Authorization: Bearer ttsb_<public_id>_<secret>`
-- 11 error codes, all documented in `internal/api/types.go`
+- Error codes and recovery instructions are mapped by `cmd/error_contract.go`
 
 ## Testing
 
@@ -102,18 +102,15 @@ make lint       # golangci-lint v2 (needs GOPATH/bin on PATH, see below)
 ```
 
 ### Acceptance tests (live API)
+
+Use the owner-authorized workflow on the exact release commit after the local checks pass. Check the QA account for at least three included minutes or an unlimited allowance. Use a completed QA account REST recording ID from this month. See [the acceptance plan](tests/manual-acceptance-plan.md) for the six-job matrix, budget and recovery steps.
+
 ```bash
-TTSBUDDY_API_KEY=ttsb_... make test-acceptance
-# or directly:
-TTSBUDDY_API_KEY=ttsb_... BINARY=bin/ttsbuddy ./tests/acceptance_test.sh
+gh workflow run ci.yml --repo ngelik/ttsbuddy-cli --ref main \
+  -f live_acceptance=true -f acceptance_job_id="$QA_ACCOUNT_JOB_UUID"
 ```
 
-The acceptance test runs ~50 tests in an isolated HOME, with rate-limit-aware pacing for POST tests (~4 min runtime with default 20s delay). See `tests/manual-acceptance-plan.md` for the full test matrix. Adjust pacing with `POST_DELAY=65` if hitting rate limits.
-
-### Test with installed binary
-```bash
-TTSBUDDY_API_KEY=ttsb_... BINARY=ttsbuddy ./tests/acceptance_test.sh
-```
+Wait for all required jobs, including live acceptance, to pass. Do not run a second paid acceptance suite locally. Reconcile any uncertain submission before retrying.
 
 ## Pre-Commit / Pre-Release Checklist
 
@@ -126,10 +123,10 @@ TTSBUDDY_API_KEY=ttsb_... BINARY=ttsbuddy ./tests/acceptance_test.sh
 1. `make test` — all unit tests pass
 2. `make lint` — zero issues
 3. `make vuln` — zero reachable Go vulnerabilities
-4. `TTSBUDDY_API_KEY=ttsb_... make test-acceptance` — acceptance tests pass
-5. Fix any failures and re-run until all acceptance tests are green
-6. `make release-snapshot` — all platform builds and SBOMs succeed
-7. Only then: `git tag -a vX.Y.Z` and `git push origin vX.Y.Z`
+4. `make check-actions-pinned` and `make test-hermes-plugin` against the pinned CI checkout and test environment
+5. `make build` and `make release-snapshot` — all platform builds and SBOMs succeed
+6. Push the reviewed commit to main and complete the authorized acceptance workflow above.
+7. Within four hours of the successful dispatch, tag that same SHA with `git tag -a vX.Y.Z` and `git push origin vX.Y.Z`. Verify the release workflow's replay-only check before confirming publication.
 
 **Do NOT tag a release if acceptance tests have failures.** Rate-limit retries are acceptable, but any exit-code mismatch, missing output, or broken command is a blocker.
 

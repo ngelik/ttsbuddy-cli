@@ -218,6 +218,9 @@ var apiGuidance = map[string]struct{ reason, message, next string }{
 		"input exceeds 500,000 characters. Split into smaller chunks.",
 		"Split the supplied text, then retry with a fresh idempotency key.",
 	},
+	"INVALID_SPEECH_EDITS":     {"INVALID_SPEECH_EDITS", "Invalid speech controls. Check edit offsets, pitch and supported combinations.", "Run ttsbuddy speak --help and correct the request before submitting."},
+	"SPEECH_EDITS_UNAVAILABLE": {"SPEECH_EDITS_UNAVAILABLE", "These speech controls require a supported voice and direct account text.", "Run ttsbuddy capabilities --json and check the selected voice."},
+	"IDEMPOTENCY_CONFLICT":     {"IDEMPOTENCY_CONFLICT", "This key belongs to a different request.", "Recover the original job. Only use a fresh key for an intentional new recording."},
 	api.ErrInvalidRequest: {
 		"INVALID_INPUT",
 		"the TTS request was not accepted. Check the supplied input and options.",
