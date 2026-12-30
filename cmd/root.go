@@ -55,6 +55,10 @@ var rootCmd = &cobra.Command{
 	Short: "TTSBuddy CLI — convert text to speech",
 	Long: `A command-line tool for converting text to speech using the TTSBuddy API.
 
+English and Russian account narration: automatic delivery, poetry, dialogue,
+pronunciation, pauses and intonation. Run capabilities --language ru --json
+or speak --help before submitting.
+
 Agent quickstart: https://www.ttsbuddy.com/docs/developers/agent-quickstart
 Typical first run: doctor --json, authenticate with auth email start/verify or
 auth browser, choose a voice with voices --json, then speak --json or
@@ -89,7 +93,7 @@ download <job_id>; email verification requires an authorized mailbox owner.`,
 		}
 
 		name := cmd.Name()
-		if name == "version" || name == "help" || name == "voices" || name == "doctor" || isCompletionCommand(cmd) {
+		if name == "version" || name == "help" || name == "voices" || name == "capabilities" || name == "doctor" || isCompletionCommand(cmd) {
 			resolvedCfg = nil // clear stale state
 			return nil
 		}

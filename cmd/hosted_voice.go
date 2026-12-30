@@ -61,11 +61,19 @@ func russianSpeedError() error {
 
 func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig, voice, language string,
 	speed float64, defaulted bool) (string, string, error) {
+	return resolveSpeechVoice(ctx, settings, voice, language, speed, defaulted, api.SpeechOptions{})
+}
+
+func resolveSpeechVoice(ctx context.Context, settings *config.ResolvedConfig, voice, language string,
+	speed float64, defaulted bool, options api.SpeechOptions) (string, string, error) {
 	language = config.NormalizeLanguageCode(language)
 	if !defaulted && config.IsRetiredRussianVoice(voice, language) {
 		return "", "", retiredRussianVoiceError()
 	}
 	if isRecordedDemo(settings) {
+		if options.Enabled() {
+			return "", "", speechUnavailable()
+		}
 		language = api.CanonicalRetainedLanguageCode(voice, language)
 		if validSubmissionVoice(settings, voice, language, speed) {
 			return voice, language, nil
@@ -105,10 +113,19 @@ func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig
 			}
 			settings.Speed = *choice.RecommendedSpeed
 		}
+		if err := checkControls(options, choice, settings.Speed, defaulted); err != nil {
+			return "", "", err
+		}
 		if defaulted {
 			return "", language, nil
 		}
+		if options.Enabled() {
+			language = choice.LanguageCode
+		}
 		return catalog.SubmissionVoiceID(choice.ID), language, nil
+	}
+	if options.Enabled() {
+		return "", "", speechUnavailable()
 	}
 	if english {
 		if catalog.English != api.EnglishNamed {

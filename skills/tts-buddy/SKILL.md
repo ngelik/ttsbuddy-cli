@@ -583,6 +583,19 @@ If a saved voice is unavailable, repeat discovery for the requested language
 with the same CLI version. For REST requests, select a matching `code` and
 `language_code` from the REST catalog. A CLI `id` can differ from a REST code.
 
+### Narrate English and Russian account text (v0.26.0+)
+
+`ttsbuddy capabilities --language ru --json` or `ttsbuddy capabilities --voice voice:en-us-heart --json` reads the public catalog. Check `.voices[].speech_controls` for the selected ID. Use `--delivery auto` for an expressive story, `--delivery poetry` or `--delivery dialogue` for an explicit style and ordinary speech for a neutral request. Preserve line breaks. For a manual reading omit delivery, set `--language en` or `--language ru` and choose an explicit voice. Use `--speech-edits edits.json` for a JSON array of readings, pauses or sentence pitch, or `--input-format ssml` for restricted markup. `--pitch` and `--pitch-range` control the whole recording. Use `--raw` for Markdown files with edits or SSML. Check `.meta.speech_controls` for preparation and `download.bytes` for the saved recording. Never resubmit to force an enhancement.
+
+Only use controls the live catalog advertises. Keep one idempotency key per intended recording, including its delivery, ordered edits, input format and pitch. For example, when asked to narrate the Russian story in `story.txt`, choose a supported speaker first, then submit once.
+
+```sh
+"$TTSBUDDY_BIN" speak --language ru --voice "$VOICE_ID" --delivery auto \
+  --file story.txt --idempotency-key "$REQUEST_KEY" --output "$OUTPUT_FILE" --json
+```
+
+Use the [speech reference](https://www.ttsbuddy.com/docs/developers/api-reference#speech-controls) for exact ranges, offsets and combinations. A prepared reading can contain no changes. Never send advanced controls to the demo, a webpage submission or a pass.
+
 ## 5. Prepare narration input
 
 Supported CLI patterns:
@@ -817,6 +830,8 @@ verification step, not a runtime dependency for ordinary CLI use.
 ## 9. REST alternative
 
 Use the REST API when direct HTTP integration is more appropriate.
+
+Read `speech_controls` on the matching REST voice row. For direct English and Russian account text, select an advertised `delivery` mode for expressive narration. Omit delivery for manual edits or ordinary speech. Check `meta.speech_controls` for accepted settings. Use the original key and payload to recover an uncertain submission.
 
 ```text
 POST https://www.ttsbuddy.com/v1/agent-tts

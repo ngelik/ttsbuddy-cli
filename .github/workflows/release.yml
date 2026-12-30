@@ -75,6 +75,12 @@ jobs:
 
   acceptance:
     name: Live acceptance
+    permissions:
+      actions: read
+      contents: read
+    concurrency:
+      group: cli-live-acceptance
+      cancel-in-progress: false
     needs: authorize-release
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -84,14 +90,20 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
+      - name: Verify successful pre-tag live acceptance for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tests/verify-pretag.sh
       - name: Require the acceptance-test credential
         env:
           TTSBUDDY_API_KEY: ${{ secrets.TTSBUDDY_API_KEY }}
         run: test -n "$TTSBUDDY_API_KEY"
       - name: Build the tagged CLI
         run: make build
-      - name: Run live acceptance tests
+      - name: Replay all six accepted jobs using the tagged binary
         env:
+          ACCEPTANCE_GATE: replay
+          POST_DELAY: "2"
           TTSBUDDY_API_KEY: ${{ secrets.TTSBUDDY_API_KEY }}
         run: make test-acceptance
 

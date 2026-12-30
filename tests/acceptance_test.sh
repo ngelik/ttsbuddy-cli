@@ -26,6 +26,7 @@ post_with_retry() {
     set -- "$@" --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-$case_id"
     echo "    ⏳ waiting ${POST_DELAY}s..."
     sleep "$POST_DELAY"
+    release_preflight || return 1
     if "$@" >"$output" 2>"$TB_OUT/_stderr"; then
         return 0
     else
@@ -50,6 +51,7 @@ post_with_retry() {
     RATE_LIMITED_COUNT=$((RATE_LIMITED_COUNT + 1))
     echo "    🔄 rate limited, retrying after ${delay}s..."
     sleep "$delay"
+    release_preflight || return 1
     "$@" >"$output" 2>"$TB_OUT/_stderr"
 }
 
@@ -76,12 +78,101 @@ deployed_catalog_count() {
     '
 }
 
+# Scope the deterministic keys to the reviewed SHA and QA credential. Never
+# print the seed, keys, account identifiers, job IDs or ticket-bearing URLs.
+acceptance_seed() {
+    [[ "$1" =~ ^[a-f0-9]{40}$ && "$TTSBUDDY_API_KEY" =~ ^ttsb_[a-f0-9]{8}_[a-f0-9]{48}$ ]] || return 1
+    printf 'cli-live-v1:%s:%s' "$1" "$TTSBUDDY_API_KEY" | sha256sum | cut -c1-40
+}
+
+# The tagged binary can only redeem existing, owner-matched, completed work.
+# Older servers must reject the replay method even if they ignore the header.
+require_acceptance_server() {
+    local status
+    status=$(curl -qsS --max-time 15 -D "$TB_OUT/headers" -o /dev/null -w '%{http_code}' \
+        https://www.ttsbuddy.com/v1/agent-tts) || return 1
+    [ "$status" = 401 ] &&
+        grep -Eiq '^x-ttsbuddy-replay-only:[[:space:]]*supported[[:space:]]*$' "$TB_OUT/headers" &&
+        grep -Eiq '^x-ttsbuddy-max-minutes:[[:space:]]*supported[[:space:]]*$' "$TB_OUT/headers"
+}
+
+# Read the owner-scoped record without redeeming a download ticket.
+accepted_metadata() {
+    local id=$1
+    [[ "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+    printf 'Authorization: Bearer %s\n' "$TTSBUDDY_API_KEY" |
+        curl -qfsS --max-time 20 -H @- "https://www.ttsbuddy.com/v1/agent-tts?id=$id&metadata_only=true" |
+        jq -e --arg id "$id" 'select(.job_id == $id and .success == true and .status == "completed"
+            and .audio_url == null and .billing.mode == "subscription" and .billing.estimated_cost_cents == 0)'
+}
+
+# Recheck ownership and the current allowance after pacing, before each
+# submission. The API also bounds admission after any webpage translation.
+release_preflight() {
+    [[ -n "${ACCEPTANCE_GATE:-}" ]] || return 0
+    require_acceptance_server || return 1
+    [[ "$ACCEPTANCE_GATE" == pretag ]] || return 0
+    accepted_metadata "$anchor" | jq -e --argjson minimum "$remaining_minimum" '
+        .billing | has("monthly_minutes_limit") and has("monthly_minutes_remaining") and
+        ((.monthly_minutes_limit == null and .monthly_minutes_remaining == null)
+          or (.monthly_minutes_remaining | numbers | . >= $minimum))' >/dev/null ||
+        { echo "Could not verify the approved QA account and included allowance." >&2; return 1; }
+}
+
+verify_acceptance_case() {
+    local job
+    job=$(jq -er '.job_id | strings' "$TB_CONFIG_DIR/last_job.json") || return 1
+    accepted_metadata "$job" | jq -e --arg case "$1" '
+        .meta.speech_controls as $s |
+        if $case == "w1" then
+            .meta.target_language == "ru" and .meta.translated == true and $s == null
+        else
+            ($s.profile == (if ($case == "p2" or $case == "p3") then "russian_speech" else "english_speech" end))
+            and (if $case == "p1" then $s.preparation == "ordinary"
+                 elif $case == "p2" or $case == "p4" then
+                    $s.requested_delivery == "auto" and $s.preparation == "prepared" and $s.prepared.prosody == true
+                 elif $case == "p3" then $s.preparation == "manual" and $s.prepared.pause_ms == 200
+                 elif $case == "p5" then $s.preparation == "manual" and $s.prepared.prosody == true
+                 else false end)
+        end' >/dev/null
+}
+
+# Five direct jobs at ≤0.2 minutes plus one translated page at ≤1.5.
+# The API checks the prepared page length before creating a reservation.
+run_live_case() {
+    local case_id=$1
+    if [[ -n "${ACCEPTANCE_GATE:-}" ]]; then
+        case "$case_id" in p[1-5]|w1) ;; *) exit 1 ;; esac
+        [[ "$ACCEPTANCE_GATE" == pretag || ( "$ACCEPTANCE_GATE" == replay && "${TTSBUDDY_REPLAY_ONLY:-}" == true ) ]] || exit 1
+        if [[ "$ACCEPTANCE_GATE" == pretag ]]; then
+            local TTSBUDDY_ACCEPTANCE_MAX_MINUTES=0.2 remaining_minimum
+            case "$case_id" in
+                p1) remaining_minimum=3 ;;
+                p2) remaining_minimum=2.8 ;;
+                p3) remaining_minimum=2.6 ;;
+                p4) remaining_minimum=2.4 ;;
+                p5) remaining_minimum=2.2 ;;
+                w1) remaining_minimum=2 ;;
+            esac
+            [[ "$case_id" != w1 ]] || TTSBUDDY_ACCEPTANCE_MAX_MINUTES=1.5
+            export TTSBUDDY_ACCEPTANCE_MAX_MINUTES
+        fi
+        if [[ "$FAIL" != 0 ]] || ! post_with_retry "$@" || ! verify_acceptance_case "$case_id"; then
+            echo "Release case $case_id failed. Reconcile before attempting another submission." >&2
+            exit 1
+        fi
+        return 0
+    fi
+    post_with_retry "$@"
+}
+
 # The offline harness tests source only the helpers above.
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
     return 0
 fi
 
 set -uo pipefail
+umask 077
 
 BINARY="${BINARY:-ttsbuddy}"
 AUTH_ONLY="${AUTH_ONLY:-0}"
@@ -128,7 +219,6 @@ else
     echo "API Key:    not set"
 fi
 echo "POST delay: ${POST_DELAY}s"
-echo "Run ID:     $ACCEPTANCE_RUN_ID"
 echo "Config dir: $TB_CONFIG_DIR"
 echo "TB_OUT:     $TB_OUT"
 echo ""
@@ -244,7 +334,7 @@ run_test_json() {
 post_test() {
     local id="$1" case_id="$2"
     shift 2
-    if post_with_retry "$case_id" "$TB_OUT/_stdout" "$@"; then
+    if run_live_case "$case_id" "$TB_OUT/_stdout" "$@"; then
         pass "$id"
     else
         fail "$id" "expected exit 0, got $?"
@@ -305,6 +395,26 @@ if [ -z "${TTSBUDDY_API_KEY:-}" ]; then
     exit 2
 fi
 
+if [[ -n "${ACCEPTANCE_GATE:-}" ]]; then
+    [[ "${GITHUB_ACTIONS:-}" == true && "$GITHUB_REPOSITORY" == "ngelik/ttsbuddy-cli" &&
+        "$GITHUB_SHA" == "$(git rev-parse HEAD)" && -z "${TTSBUDDY_API_URL:-}" &&
+        -z "${TTSBUDDY_TTS_API_BASE_URL:-}" && -z "${TTSBUDDY_ALLOW_CUSTOM_API_URL:-}" ]] || exit 1
+    ACCEPTANCE_RUN_ID=$(acceptance_seed "$GITHUB_SHA") || exit 1
+    require_acceptance_server || { echo "Live server lacks bounded acceptance." >&2; exit 1; }
+    unset TTSBUDDY_REPLAY_ONLY TTSBUDDY_ACCEPTANCE_MAX_MINUTES
+    case "$ACCEPTANCE_GATE" in
+        pretag)
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]] || exit 1
+            anchor=$(jq -er '.inputs.acceptance_job_id | strings' "$GITHUB_EVENT_PATH") || exit 1
+            ;;
+        replay)
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]] || exit 1
+            export TTSBUDDY_REPLAY_ONLY=true
+            ;;
+        *) exit 1 ;;
+    esac
+fi
+
 # --- Seed config ---
 
 echo "📋 Setup"
@@ -324,7 +434,8 @@ fi
 english_engine=$(jq -er --arg id "$deployed_voice" '.[] | select(.language_code == "en" and .id == $id) | .engine' "$TB_OUT/deployed-voices.json")
 alternate_voice=$(jq -er --arg id "$deployed_voice" '[.[] | select(.language_code == "en" and .id != $id) | .id][0] // $id' "$TB_OUT/deployed-voices.json")
 echo "  Deployed English engine: $english_engine"
-tb config set key "$TTSBUDDY_API_KEY" >/dev/null 2>&1
+# A real credential must never be passed to a subprocess on argv.
+tb config set key "ttsb_$(printf '%08d_%048d' 0 0)" >/dev/null 2>&1
 tb config set voice "$deployed_voice" >/dev/null 2>&1
 tb config set speed 1.25 >/dev/null 2>&1
 tb config set timeout 30s >/dev/null 2>&1
@@ -335,7 +446,7 @@ echo "  Config seeded in $TB_CONFIG_DIR"
 cat > "$TB_OUT/test.md" <<'MDEOF'
 # Test Document
 This is **bold** with a [link](https://example.com).
-The end.
+Are you ready?
 MDEOF
 echo "  Markdown fixture created"
 echo ""
@@ -514,6 +625,17 @@ speaker_speed() {
 }
 tb config set speed "$(speaker_speed "$deployed_voice" 1.25)" >/dev/null 2>&1
 alternate_speed=$(speaker_speed "$alternate_voice" 0.7)
+RUSSIAN_VOICE=$(jq -er '[.[] | select(.language_code == "ru" and .is_default)] | if length == 1 then .[0].id else error("Expected one deployed Russian default") end' "$TB_OUT/deployed-voices.json") || exit 1
+for language in en ru; do
+    tb capabilities --language "$language" --json 2>"$TB_OUT/_stderr" |
+        jq -e --arg lang "$language" '
+          .catalog_revision and (.voices | length > 0) and
+          all(.voices[]; .language_code == $lang and
+              (.speech_controls.delivery | index("auto") != null) and
+              (.speech_controls.speech_edits | index("prosody") != null))' >/dev/null ||
+        { echo "Missing $language narration capabilities" >&2; exit 1; }
+done
+printf '%s\n' '[{"type":"pause","at":4,"duration_ms":200}]' >"$TB_OUT/ru-edits.json"
 
 # P.1: file save + --quiet (covers: file output, --quiet suppresses stderr)
 post_test "P.1 speak → file (quiet)" p1 tb speak "Hi" -o "$TB_OUT/t1.mp3" --quiet
@@ -528,18 +650,20 @@ else
 fi
 
 # P.2: JSON output (covers: --json mode, captures job_id for status tests)
-post_test "P.2 speak --json" p2 tb speak "Ok" --json
+post_test "P.2 speak --json" p2 tb speak "Когда придёт поезд?" --language ru --voice "$RUSSIAN_VOICE" --delivery auto --json
 cp "$TB_OUT/_stdout" "$TB_OUT/t2.json"
-if jq -e '.status' "$TB_OUT/t2.json" >/dev/null 2>&1; then
+if jq -e '.status == "completed" and (.job_id | length > 0) and
+    .meta.speech_controls.requested_delivery == "auto" and
+    .meta.speech_controls.preparation == "prepared"' "$TB_OUT/t2.json" >/dev/null 2>&1; then
     JOB_ID=$(jq -r '.job_id' "$TB_OUT/t2.json")
     pass "P.2 valid JSON"
 else
-    fail "P.2 valid JSON" "missing .status"
+    fail "P.2 valid JSON" "missing completed auto narration evidence"
 fi
 
 # P.3: stdin pipe + --no-download (covers: stdin input, URL-only output)
-speak_stdin() { printf 'Go\n' | tb speak - --no-download "$@"; }
-if post_with_retry p3 "$TB_OUT/_stdout" speak_stdin; then
+speak_stdin() { printf 'Раз, два.\n' | tb speak - --language ru --voice "$RUSSIAN_VOICE" --speech-edits "$TB_OUT/ru-edits.json" --no-download "$@"; }
+if run_live_case p3 "$TB_OUT/_stdout" speak_stdin; then
     pass "P.3 stdin + no-download"
     if grep -q '^https://' "$TB_OUT/_stderr" || {
         [ "${TTSBUDDY_ALLOW_CUSTOM_API_URL:-}" = "true" ] &&
@@ -554,11 +678,11 @@ else
 fi
 
 # P.4: markdown file (covers: -f flag, .md preprocessing)
-post_test "P.4 speak -f .md" p4 tb speak -f "$TB_OUT/test.md" -o "$TB_OUT/t4.mp3"
+post_test "P.4 speak -f .md" p4 tb speak --delivery auto -f "$TB_OUT/test.md" -o "$TB_OUT/t4.mp3"
 if is_audio_file "$TB_OUT/t4.mp3"; then pass "P.4 markdown audio"; else fail "P.4 markdown audio" "missing or invalid MP3"; fi
 
 # P.5: stdout + custom voice/speed (covers: -o -, -v, -s, --idempotency-key)
-if post_with_retry p5 "$TB_OUT/t5.mp3" tb speak "Yo" -v "$alternate_voice" -s "$alternate_speed" -o - &&
+if run_live_case p5 "$TB_OUT/t5.mp3" tb speak "Ready?" --language en --pitch 0.5 -v "$alternate_voice" -s "$alternate_speed" -o - &&
     is_audio_file "$TB_OUT/t5.mp3"; then
     pass "P.5 stdout + retained voice + speed"
 else
@@ -567,7 +691,7 @@ fi
 
 # P.6: a fresh idempotency key must not admit a retired voice.
 set +e
-tb speak "Retired voice rejection check" -v af_heart --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p6-retired" -o "$TB_OUT/t6-retired.mp3" >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
+TTSBUDDY_REPLAY_ONLY=true tb speak "Retired voice rejection check" -v af_heart --idempotency-key "accept-test-${ACCEPTANCE_RUN_ID}-p6-retired" -o "$TB_OUT/t6-retired.mp3" >"$TB_OUT/_stdout" 2>"$TB_OUT/_stderr"
 p6_exit=$?
 set -e
 if [ "$p6_exit" -ne 0 ] && grep -q "no longer available" "$TB_OUT/_stderr" && [ ! -s "$TB_OUT/t6-retired.mp3" ]; then
@@ -583,11 +707,10 @@ echo ""
 
 echo "📋 W. Webpage Tests"
 
-RUSSIAN_VOICE=$(jq -er '[.[] | select(.language_code == "ru" and .is_default)] | if length == 1 then .[0].id else error("Expected one deployed Russian default") end' "$TB_OUT/deployed-voices.json") || exit 1
 echo "    Russian target voice: $RUSSIAN_VOICE"
 
 # Exercise a short public docs article so release checks stay bounded as the index grows.
-if post_with_retry w1 "$TB_OUT/web-ru.json" tb web "https://www.ttsbuddy.com/docs/about/corrections-policy" \
+if run_live_case w1 "$TB_OUT/web-ru.json" tb web "https://www.ttsbuddy.com/docs/about/corrections-policy" \
     --language ru --voice "$RUSSIAN_VOICE" --json --no-download --timeout 10m &&
     jq -e '.audio_url or .status_url' "$TB_OUT/web-ru.json" >/dev/null 2>&1; then
     pass "W.1 docs webpage to Russian"

@@ -9,6 +9,10 @@ on:
     - cron: "23 9 * * 2"
   workflow_dispatch:
     inputs:
+      acceptance_job_id:
+        description: Completed QA recording UUID for the approved account (required for live acceptance)
+        type: string
+        required: false
       live_acceptance:
         description: Run live TTS acceptance on main before tagging a release
         type: boolean
@@ -219,6 +223,7 @@ jobs:
       - name: Run live acceptance with the existing test credential
         env:
           TTSBUDDY_API_KEY: ${{ secrets.TTSBUDDY_API_KEY }}
+          ACCEPTANCE_GATE: pretag
         run: |
           test -n "$TTSBUDDY_API_KEY"
           make test-acceptance

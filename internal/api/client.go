@@ -184,8 +184,31 @@ func (c *Client) agentRequest(ctx context.Context, input *SpeakRequest,
 	key, id string, metadataOnly bool,
 ) (*TTSResponse, int, error) {
 	method, timeout := http.MethodGet, 15*time.Second
+	var guard, value string
 	if input != nil {
 		method, timeout = http.MethodPost, 30*time.Second
+		// Release probes must never downgrade a replay to paid synthesis
+		// on an older server. PUT is rejected by pre-delivery handlers.
+		limit := os.Getenv("TTSBUDDY_ACCEPTANCE_MAX_MINUTES")
+		switch os.Getenv("TTSBUDDY_REPLAY_ONLY") {
+		case "true":
+			if limit != "" {
+				return nil, 0, ErrJobEndpoint
+			}
+			method, guard, value = http.MethodPut, "X-TTSBuddy-Replay-Only", "true"
+		case "", "false":
+			if limit != "" {
+				if limit != "0.2" && limit != "1.5" {
+					return nil, 0, ErrJobEndpoint
+				}
+				guard, value = "X-TTSBuddy-Max-Minutes", limit
+			}
+		default:
+			return nil, 0, ErrJobEndpoint
+		}
+		if guard != "" && !strings.HasPrefix(key, "accept-test-") {
+			return nil, 0, ErrJobEndpoint
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -215,6 +238,9 @@ func (c *Client) agentRequest(ctx context.Context, input *SpeakRequest,
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
 	}
+	if guard != "" {
+		req.Header.Set(guard, value)
+	}
 	if metadataOnly {
 		q := req.URL.Query()
 		q.Set("metadata_only", "true")
@@ -228,6 +254,9 @@ func (c *Client) agentRequest(ctx context.Context, input *SpeakRequest,
 		return nil, 0, fmt.Errorf("sending %s: %w", label, err)
 	}
 	defer closeBody(resp.Body)
+	if guard != "" && resp.StatusCode < 300 && resp.Header.Get(guard) != "supported" {
+		return nil, resp.StatusCode, ErrJobIdentity
+	}
 	if probe {
 		return parseResponse(resp)
 	}

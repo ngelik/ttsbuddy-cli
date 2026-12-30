@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ngelik/ttsbuddy-cli/internal/api"
 	"github.com/ngelik/ttsbuddy-cli/internal/config"
@@ -34,6 +35,12 @@ var speakCmd = &cobra.Command{
 	Use:   "speak [text]",
 	Short: "Convert text to speech",
 	Long: `Convert text to speech using the TTSBuddy API.
+
+For English or Russian account text, run ttsbuddy capabilities --language en.
+Use --delivery auto for stories, poetry or dialogue for explicit styles, or plain
+for a neutral reading. Omit delivery for manual edits, pitch and limited SSML.
+Select an explicit voice for manual English. Preserve the original text with
+--raw for Markdown files with edits or SSML. See meta.speech_controls in --json.
 
 Input can be provided as:
   ttsbuddy speak "Hello world"     Inline text argument
@@ -63,6 +70,7 @@ func checkSpeechOutput(_ *cobra.Command, _ []string) error {
 }
 
 func init() {
+	controlFlags(speakCmd)
 	f := speakCmd.Flags()
 	f.StringVarP(&speakFile, "file", "f", "", "read text from file")
 	f.BoolVar(&speakRaw, "raw", false, "skip markdown preprocessing")
@@ -188,8 +196,20 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if !speakRaw && inputFile != "" && isMarkdownFile(inputFile) {
-		text = markdown.Strip(text)
+	strip := !speakRaw && inputFile != "" && isMarkdownFile(inputFile)
+	options, err := speechOptions(cmd, strip)
+	if err != nil {
+		return err
+	}
+	if options.Enabled() && !utf8.ValidString(text) {
+		return speechUsage("speech controls require valid UTF-8 input")
+	}
+	if strip {
+		if options.Delivery != "" {
+			text = markdown.StripNarration(text)
+		} else {
+			text = markdown.Strip(text)
+		}
 		stderrMsg("Preprocessed markdown from %s\n", filepath.Base(inputFile))
 	}
 
@@ -216,14 +236,14 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 	}
 
 	language = cmp.Or(language, config.DefaultLanguage)
-	voice, target, err := resolveSubmissionVoice(cmd.Context(), resolved, voice, language, speed, defaulted)
+	voice, target, err := resolveSpeechVoice(cmd.Context(), resolved, voice, language, speed, defaulted, options)
 	if err != nil {
 		return err
 	}
 
 	ctx, stop := jobContext()
 	defer stop()
-	req := api.SpeakRequest{Text: text, Voice: voice, Speed: resolved.Speed, Language: target}
+	req := api.SpeakRequest{SpeechOptions: options, Text: text, Voice: voice, Speed: resolved.Speed, Language: target}
 	return submitSpeech(ctx, resolved, req, language, fromStdin)
 }
 
@@ -234,6 +254,12 @@ func submitSpeech(ctx context.Context, cfg *config.ResolvedConfig, req api.Speak
 	switch {
 	case key == "" && randomKey:
 		key = api.GenerateFromStdin()
+	case key == "" && req.Enabled():
+		var err error
+		key, err = api.GenerateFromSpeech(req)
+		if err != nil {
+			return speechUsage("invalid speech options")
+		}
 	case key == "":
 		text := req.Text
 		if web {
@@ -248,7 +274,9 @@ func submitSpeech(ctx context.Context, cfg *config.ResolvedConfig, req api.Speak
 		label = "Submitting webpage TTS request..."
 	}
 	spin := speechSpinner(label)
-	result := api.WithRetryResult(ctx, submissionRetryConfig(), func(k string) (*api.TTSResponse, int, error) {
+	retry := submissionRetryConfig()
+	retry.PreserveKey = retry.PreserveKey || req.Enabled() || os.Getenv("TTSBUDDY_REPLAY_ONLY") == "true"
+	result := api.WithRetryResult(ctx, retry, func(k string) (*api.TTSResponse, int, error) {
 		return client.Speak(ctx, req, k)
 	}, key)
 	spin.Stop()

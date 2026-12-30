@@ -85,6 +85,27 @@ ttsbuddy status "$JOB_ID" --watch --json
 ttsbuddy download "$JOB_ID" --output recovered.mp3 --json
 ```
 
+## English and Russian speech controls (v0.26.0+)
+
+Discover what a voice supports before using account minutes. These public lookups need no credentials.
+
+```bash
+ttsbuddy capabilities --language ru --json
+ttsbuddy capabilities --voice voice:en-us-heart --json
+ttsbuddy voices --language en --json
+```
+
+Use the selected row’s `speech_controls` with direct account text only. A missing field leaves support unconfirmed. Use `--delivery auto` for expressive narration, `poetry` for verse, `dialogue` for a conversation read by one voice, or `plain` for a neutral reading. Omitting all controls preserves ordinary speech. Each example below creates a separate recording.
+
+```bash
+ttsbuddy speak --file story.txt --language ru --voice ru_f --delivery auto --output story.mp3 --json
+ttsbuddy speak "Is everything ready?" --language en --voice voice:en-us-heart --pitch 1 --pitch-range 1.1 --output question.mp3 --json
+```
+
+For manual changes, omit `--delivery`. Pick an explicit English voice. Pass a JSON array file with `--speech-edits edits.json` for pronunciation, pauses or whole-sentence pitch. For example, `[{"type":"pause","at":4,"duration_ms":400}]` pauses after the comma in `One, two.` Count Unicode code points in the exact input from zero, including whitespace. Alternatively use `--input-format ssml` for restricted speech markup. For either input, pass `--raw` on Markdown files to preserve offsets and markup. Recording pitch uses semitones with `--pitch` and a multiplier with `--pitch-range`. See the [speech reference](https://www.ttsbuddy.com/docs/developers/api-reference#speech-controls) for language limits.
+
+Check `meta.speech_controls` for what was prepared. Automatic delivery can leave ordinary prose unchanged. Use `--output` with `--json` to save audio, then verify `download.bytes`. For recovery retain the same key and exact input and options, or use `download` when the job ID is known. Never resubmit to force an effect.
+
 ## Voice IDs and JSON output
 
 Use `ttsbuddy voices` from the same installed CLI that will submit the request.
@@ -135,6 +156,7 @@ Check the endpoint before resuming with the original job ID.
 | Command | Purpose |
 | --- | --- |
 | `speak` | Convert text, a file, or stdin to speech |
+| `capabilities` | Check speech controls for a language or voice |
 | `web URL` | Extract and narrate a readable webpage |
 | `voices` | Browse deployed voices, or use `--offline` for the bundled inventory |
 | `status [job_id]` | Inspect a job; omit the ID to use the last local job |

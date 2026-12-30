@@ -41,7 +41,12 @@ func validLabel(value string) bool {
 func runtimeVoice(row catalogRow) (Voice, string, error) {
 	var v Voice
 	data, err := json.Marshal(row)
-	if err != nil || json.Unmarshal(data, &v) != nil {
+	// Decode optional controls separately so invalid hints cannot hide a voice.
+	input := struct {
+		*Voice
+		Controls json.RawMessage `json:"speech_controls"`
+	}{Voice: &v}
+	if err != nil || json.Unmarshal(data, &input) != nil {
 		return Voice{}, "", errRuntimeCatalog
 	}
 	wire := rowValue[string](row, "code")
@@ -128,6 +133,7 @@ func runtimeVoice(row catalogRow) (Voice, string, error) {
 	if *v.MinSpeed < *defaults.MinSpeed || *v.MaxSpeed > AcceptedSpeedMax || *v.MinSpeed > *v.RecommendedSpeed || *v.RecommendedSpeed > *v.MaxSpeed {
 		return Voice{}, "", errRuntimeCatalog
 	}
+	v.SpeechControls = voiceControls(input.Controls, wire, lang)
 	return v, wire, nil
 }
 

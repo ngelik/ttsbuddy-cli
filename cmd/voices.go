@@ -29,7 +29,8 @@ By default, fetches the currently deployed catalog. Use --offline for the
 bundled voice inventory when disconnected. --all also requests the live catalog.
 
 Use --language and --engine to filter the catalog. Use --recommended to
-return one deterministic voice within those filters.`,
+return one deterministic voice within those filters.
+Use --json for speech_controls or run ttsbuddy capabilities --language en.`,
 	Args: noArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var voices []api.Voice
@@ -38,18 +39,10 @@ return one deterministic voice within those filters.`,
 		if voicesOffline {
 			voices = api.CuratedVoices()
 		} else {
-			base := os.Getenv("TTSBUDDY_TTS_API_BASE_URL")
-			if base == "" {
-				if cfg, err := config.Load(); err == nil {
-					base = cfg.TTSAPIBaseURL
-				}
-			}
-			stderrMsg("Fetching voice catalog...\n")
 			var err error
-			catalog, err = liveCatalog(cmd.Context(), cmp.Or(base, config.DefaultTTSAPIBaseURL))
+			catalog, err = publicCatalog(cmd)
 			if err != nil {
-				return cliError(1, "live voice catalog unavailable or incomplete",
-					"CATALOG_UNAVAILABLE", "Retry live discovery or use ttsbuddy voices --offline for the bundled offline inventory.", true)
+				return err
 			}
 			voices = catalog.Voices
 		}
@@ -95,4 +88,21 @@ func init() {
 	flags.StringVar(&voicesEngine, "engine", "", "filter by voice engine")
 	flags.BoolVar(&voicesRecommended, "recommended", false, "return one deterministic recommended voice")
 	rootCmd.AddCommand(voicesCmd)
+}
+
+func publicCatalog(cmd *cobra.Command) (*api.HostedCatalog, error) {
+	base := os.Getenv("TTSBUDDY_TTS_API_BASE_URL")
+	if base == "" {
+		if cfg, err := config.Load(); err == nil {
+			base = cfg.TTSAPIBaseURL
+		}
+	}
+	stderrMsg("Fetching voice catalog...\n")
+
+	catalog, err := liveCatalog(cmd.Context(), cmp.Or(base, config.DefaultTTSAPIBaseURL))
+	if err != nil {
+		return nil, cliError(1, "live voice catalog unavailable or incomplete",
+			"CATALOG_UNAVAILABLE", "Retry live discovery or use ttsbuddy voices --offline for the bundled offline inventory.", true)
+	}
+	return catalog, nil
 }
