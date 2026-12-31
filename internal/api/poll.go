@@ -8,9 +8,11 @@ import (
 
 // PollProgress is internal to the polling loop. It never changes CLI JSON.
 type PollProgress struct {
-	Completed int
-	Total     int
-	Explicit  bool
+	Completed  int
+	Total      int
+	Explicit   bool
+	AdaptiveV2 bool
+	AssemblyV1 bool
 }
 
 // Decode the optional scheduling fields independently. Invalid hints must
@@ -23,6 +25,7 @@ func decodeTTSResponse(data []byte, status int, out *TTSResponse) error {
 		*TTSResponse
 		Minimum  json.RawMessage `json:"retry_after_seconds"`
 		Interval json.RawMessage `json:"poll_interval_seconds"`
+		Version  json.RawMessage `json:"polling_version"`
 		Details  *struct {
 			Progress
 			Phase     json.RawMessage `json:"phase"`
@@ -58,6 +61,25 @@ func decodeTTSResponse(data []byte, status int, out *TTSResponse) error {
 	}
 	// Retain even a previous one-part total to disqualify changing counts.
 	out.PollTotal = total
+	if wire.Version != nil {
+		// A v2 hint must be explicit. Unknown versions cannot fall through to
+		// the separate five-second multipart protocol.
+		if string(wire.Minimum) == "2" && string(wire.Interval) == "2" {
+			completed, err := strconv.Atoi(string(p.Completed))
+			percent := p.Progress.Percent
+			final := (p.Progress.Phase == "assembling" || p.Progress.Phase == "finalizing") &&
+				completed == total && percent != nil && *percent == 99
+			rendering := p.Progress.Phase == "rendering" && percent != nil &&
+				((total == 1 && completed == 0 && *percent == 0) ||
+					(total == 2 && completed == 1 && *percent == 50))
+			if err == nil && string(wire.Version) == `"assembly-v1"` && total == 2 && final {
+				out.Poll = &PollProgress{Completed: completed, Total: total, Explicit: true, AssemblyV1: true}
+			} else if err == nil && string(wire.Version) == `"adaptive-v2"` && (final || rendering) {
+				out.Poll = &PollProgress{Completed: completed, Total: total, Explicit: true, AdaptiveV2: true}
+			}
+		}
+		return nil
+	}
 	if total < 3 {
 		if total == 2 && string(p.Completed) == "2" &&
 			(p.Progress.Phase == "assembling" || p.Progress.Phase == "finalizing") && string(p.Percent) == "99" &&

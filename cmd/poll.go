@@ -10,6 +10,10 @@ type pollWindow struct {
 	total            int
 	done             int
 	adaptive         bool
+	recoverRendering bool
+	observedTotal    int
+	checked          bool
+	roundTrip        time.Duration
 	originalDeadline time.Time
 	cadence          time.Duration
 }
@@ -23,6 +27,13 @@ func (w *pollWindow) next(previous time.Duration, resp *api.TTSResponse) (time.D
 		remaining := time.Until(w.originalDeadline)
 		w.originalDeadline = time.Time{}
 		floor, hint := nextStatusDelay(previous, resp)
+		// Only a fresh v2 response for the same part count can confirm
+		// the negotiated shorter floor on the speculative rendering GET.
+		if !w.recoverRendering || resp == nil || resp.Poll == nil ||
+			!resp.Poll.AdaptiveV2 || resp.Poll.Total != w.observedTotal {
+			floor = max(floor, 5*time.Second)
+		}
+		w.recoverRendering = false
 		if remaining > floor {
 			return remaining, nil
 		}
@@ -33,27 +44,53 @@ func (w *pollWindow) next(previous time.Duration, resp *api.TTSResponse) (time.D
 		w.cadence = 0
 	}
 	delay, hint := nextStatusDelay(previous, resp)
-	if w.adaptive && resp != nil && resp.PollTotal != 0 && resp.PollTotal != 2 {
-		w.adaptive = false
+	first := !w.checked
+	w.checked = true
+	if w.adaptive && resp != nil && resp.PollTotal > 0 {
+		if w.observedTotal != 0 && w.observedTotal != resp.PollTotal {
+			w.adaptive = false
+		}
+		w.observedTotal = resp.PollTotal
 	}
 	if resp == nil || resp.Poll == nil {
 		return delay, hint
 	}
 	p := resp.Poll
-	if p.Total == 2 {
-		// Consume a qualifying observation even when a longer HTTP floor
-		// suppresses the early GET. Repeated 2/2 reports cannot renew it.
-		eligible := w.adaptive && p.Explicit && p.Completed == 2
-		w.adaptive = false
-		// The first ordinary sleep after submission is too short to fit
-		// a two-second check, three seconds of HTTP time and a five-second
-		// fallback floor. Leave that first 7.5-second wait unchanged.
-		if eligible && delay >= 10*time.Second &&
-			resp.RetryAfterSeconds != nil && *resp.RetryAfterSeconds == 2 {
+	if p.AdaptiveV2 || p.AssemblyV1 {
+		// Rendering estimates apply only to the first pending result. A
+		// stalled job may still qualify on a new finalization observation.
+		final := p.Completed == p.Total
+		if !w.adaptive || !p.Explicit || (!first && !final) {
+			return delay, hint
+		}
+		if final {
+			w.adaptive = false
+		}
+		// Reserve the measured HTTP duration and local recovery interval.
+		// Keep the established five-second fallback after finalization.
+		// Outside the measured pairs use the shorter assembly freshness window.
+		recovery, freshness := 3*time.Second, 1500*time.Millisecond
+		if final {
+			recovery = 5 * time.Second
+			if p.Total != 2 || delay >= 15*time.Second {
+				freshness = 750 * time.Millisecond
+			}
+		}
+		fits := w.roundTrip <= delay-2*time.Second-recovery && w.roundTrip <= freshness
+		if p.AssemblyV1 {
+			// Preserve the older two-part cadence during staged rollout.
+			fits = delay >= 10*time.Second
+		}
+		if resp.RetryAfterSeconds != nil && *resp.RetryAfterSeconds == 2 && fits {
+			w.adaptive = false
+			w.recoverRendering = !final
 			w.originalDeadline = time.Now().Add(delay)
 			w.cadence = delay
 			return 2 * time.Second, resp.RetryAfterSeconds
 		}
+		return delay, hint
+	}
+	if p.Total < 3 {
 		return delay, hint
 	}
 	if w.total != 0 && w.total != p.Total {

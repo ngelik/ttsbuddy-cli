@@ -256,7 +256,7 @@ func (c *Client) agentRequest(ctx context.Context, input *SpeakRequest,
 		req.Header.Set(guard, value)
 	}
 	if mode == phononStatus && id != "" && input == nil {
-		req.Header.Set("X-TTSBuddy-Polling", "assembly-v1")
+		req.Header.Set("X-TTSBuddy-Polling", "adaptive-v2")
 	}
 	metadataOnly := mode == metadataStatus && CandidateAudioEnabled()
 	if metadataOnly {
