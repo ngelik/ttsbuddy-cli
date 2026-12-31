@@ -80,7 +80,7 @@ func handleDownloadStatus(ctx context.Context, client *api.Client, resp *api.TTS
 		case "completed":
 			return finish(resp)
 		case "processing":
-			return pollUntilComplete(ctx, client, jobID, resp.RetryAfterSeconds, resolved, finish, retryDownload)
+			return pollUntilComplete(ctx, client, jobID, resp.RetryAfterSeconds, resolved, finish, retryDownload, false)
 		case "failed", "expired":
 			return jobFailure(resp, jobID)
 		}

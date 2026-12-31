@@ -90,7 +90,7 @@ func statusPoll(client *api.Client, jobID string, resolved *config.ResolvedConfi
 	defer stop()
 	return pollJob(ctx, client, jobID, &cfg, timeout, nil, nil, func(r *api.TTSResponse) error {
 		return renderStatus(r, jobID, resolved)
-	}, statusAction)
+	}, statusAction, pollWindow{})
 }
 
 func jobIDError(id string) *exitError {

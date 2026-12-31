@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 
 	urlPkg "net/url"
 	"os"
@@ -301,7 +302,9 @@ func submitSpeech(ctx context.Context, cfg *config.ResolvedConfig, req api.Speak
 		return classifyTerminalResponse(resp, "")
 	}
 	refresh := !web && speakIdempotencyKey == "" && !randomKey && !flagJSON && !speakNoDownload
-	return handleSpeakResponse(ctx, client, resp, result.Status, cfg, refresh)
+	adaptive := !web && !req.Enabled() && (req.Language == "ko" || req.Language == "ar") &&
+		os.Getenv("TTSBUDDY_REPLAY_ONLY") != "true" && result.Status == http.StatusAccepted
+	return handleSpeakResponse(ctx, client, resp, result.Status, cfg, refresh, adaptive)
 }
 
 // The public CLI demo returns an existing recording for its fixed examples.
@@ -323,7 +326,7 @@ func validSubmissionVoice(settings *config.ResolvedConfig, voice, language strin
 	return api.IsRetainedVoiceLanguagePair(voice, language)
 }
 
-func handleSpeakResponse(ctx context.Context, client *api.Client, resp *api.TTSResponse, status int, resolved *config.ResolvedConfig, refreshStaleLink bool) error {
+func handleSpeakResponse(ctx context.Context, client *api.Client, resp *api.TTSResponse, status int, resolved *config.ResolvedConfig, refreshStaleLink, adaptive bool) error {
 	finish := func(done *api.TTSResponse) error {
 		return finishSpeak(ctx, client, done, resolved, refreshStaleLink)
 	}
@@ -339,17 +342,17 @@ func handleSpeakResponse(ctx context.Context, client *api.Client, resp *api.TTSR
 		return unknownJobStatus(resp.JobID)
 	}
 	renderTranslationMeta(resp)
-	return pollUntilComplete(ctx, client, resp.JobID, resp.RetryAfterSeconds, resolved, finish, statusAction)
+	return pollUntilComplete(ctx, client, resp.JobID, resp.RetryAfterSeconds, resolved, finish, statusAction, adaptive)
 }
 
-func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, initialDelay *int, resolved *config.ResolvedConfig, onCompleted func(*api.TTSResponse) error, recoveryAction func(string) *api.CLIAction) error {
+func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, initialDelay *int, resolved *config.ResolvedConfig, onCompleted func(*api.TTSResponse) error, recoveryAction func(string) *api.CLIAction, adaptive bool) error {
 	spin := speechSpinner("Queued job " + jobID[:min(len(jobID), 8)] + "...")
 	defer spin.Stop()
 	timeout, err := time.ParseDuration(resolved.PollTimeout)
 	if err != nil {
 		return invalidJobTimeout(resolved.PollTimeout).withJobAction(recoveryAction(jobID))
 	}
-	return pollJob(ctx, client, jobID, resolved, timeout, initialDelay, spin, onCompleted, recoveryAction)
+	return pollJob(ctx, client, jobID, resolved, timeout, initialDelay, spin, onCompleted, recoveryAction, pollWindow{adaptive: adaptive})
 }
 
 func invalidJobTimeout(value string) *exitError {
@@ -359,7 +362,7 @@ func invalidJobTimeout(value string) *exitError {
 
 // A watch reads metadata immediately. A submission or download waits for the service's first delay.
 func pollJob(ctx context.Context, client *api.Client, id string, cfg *config.ResolvedConfig, timeout time.Duration,
-	hint *int, spin *display.Spinner, complete func(*api.TTSResponse) error, action func(string) *api.CLIAction) error {
+	hint *int, spin *display.Spinner, complete func(*api.TTSResponse) error, action func(string) *api.CLIAction, window pollWindow) error {
 	watch := spin == nil
 	get := client.GetStatus
 	resume := "Resume with: ttsbuddy status " + id
@@ -374,7 +377,6 @@ func pollJob(ctx context.Context, client *api.Client, id string, cfg *config.Res
 	}
 	start := time.Now()
 	deadline := start.Add(timeout)
-	var window pollWindow
 	for (watch && delay != 0) || !time.Now().After(deadline) {
 		if delay != 0 {
 			if e := pollDelayDeadlineError(id, deadline, delay, hint); e != nil {
@@ -392,7 +394,11 @@ func pollJob(ctx context.Context, client *api.Client, id string, cfg *config.Res
 				break
 			}
 		}
-		resp, status, err := get(ctx, id)
+		request := get
+		if window.adaptive && !watch {
+			request = client.GetSpeakStatus
+		}
+		resp, status, err := request(ctx, id)
 		switch {
 		case err != nil:
 			if e := jobProtocolError(err, id, action); e != nil {
