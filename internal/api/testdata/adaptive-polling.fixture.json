@@ -1,0 +1,22 @@
+[
+  {"name": "assembling", "phase": "assembling", "completed_parts": 2, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": true},
+  {"name": "finalizing", "phase": "finalizing", "completed_parts": 2, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": true},
+  {"name": "rendering", "phase": "rendering", "completed_parts": 1, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "recovering", "phase": "recovering", "completed_parts": 2, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "cancelled", "phase": "cancelling", "completed_parts": 2, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "terminal", "phase": "terminal", "completed_parts": 2, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "uppercase", "phase": "ASSEMBLING", "completed_parts": 2, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "single", "phase": "assembling", "completed_parts": 1, "total_parts": 1, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "three", "phase": "assembling", "completed_parts": 3, "total_parts": 3, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "remaining", "phase": "assembling", "completed_parts": 1, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "zero", "phase": "assembling", "completed_parts": 0, "total_parts": 0, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "negative", "phase": "assembling", "completed_parts": -1, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "fraction", "phase": "assembling", "completed_parts": 1.5, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "string", "phase": "assembling", "completed_parts": 2, "total_parts": "2", "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "excess", "phase": "assembling", "completed_parts": 3, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "null", "phase": "assembling", "completed_parts": null, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "percent", "phase": "assembling", "completed_parts": 2, "total_parts": 2, "percent": 100, "retry_after_seconds": 2, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "retry_floor", "phase": "assembling", "completed_parts": 2, "total_parts": 2, "percent": 99, "retry_after_seconds": 5, "poll_interval_seconds": 2, "eligible": false},
+  {"name": "ordinary", "phase": "assembling", "completed_parts": 2, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 5, "eligible": false},
+  {"name": "invalid_delay", "phase": "assembling", "completed_parts": 2, "total_parts": 2, "percent": 99, "retry_after_seconds": 2, "poll_interval_seconds": 0, "eligible": false}
+]

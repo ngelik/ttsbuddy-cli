@@ -67,7 +67,8 @@ type TTSResponse struct {
 	Meta              *Meta      `json:"meta,omitempty"`
 
 	// Poll is validated scheduling metadata. Never forward raw hints to CLI output.
-	Poll *PollProgress `json:"-"`
+	Poll      *PollProgress `json:"-"`
+	PollTotal int           `json:"-"`
 }
 
 // Progress contains provider-backed job progress. Percent is absent when unknown.

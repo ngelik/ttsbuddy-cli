@@ -70,7 +70,7 @@ func TestPollingClock(t *testing.T) {
 				err := pollUntilComplete(t.Context(), client, "task", &initial, &config.ResolvedConfig{PollTimeout: "30s"}, func(done *api.TTSResponse) error {
 					finished = done.Status == "completed"
 					return nil
-				}, statusAction)
+				}, statusAction, false)
 				if err != nil || !finished || calls != 3 {
 					t.Fatalf("finished=%t calls=%d err=%v", finished, calls, err)
 				}

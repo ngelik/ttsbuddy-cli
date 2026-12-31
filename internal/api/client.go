@@ -154,34 +154,48 @@ func (c *Client) Speak(ctx context.Context, req SpeakRequest, key string) (*TTSR
 	if CandidateAudioEnabled() && !candidateRequest(c.apiURL, key) {
 		return nil, 0, ErrJobEndpoint
 	}
-	return c.agentRequest(ctx, &req, key, "", false)
+	return c.agentRequest(ctx, &req, key, "", ordinaryStatus)
+}
+
+type statusMode uint8
+
+const (
+	ordinaryStatus statusMode = iota
+	metadataStatus
+	phononStatus
+)
+
+// GetSpeakStatus negotiates a scheduling hint for one active text submission.
+// Resume, metadata and download recovery calls use the ordinary status methods.
+func (c *Client) GetSpeakStatus(ctx context.Context, id string) (*TTSResponse, int, error) {
+	return c.getStatus(ctx, id, phononStatus)
 }
 
 func (c *Client) GetStatus(ctx context.Context, id string) (*TTSResponse, int, error) {
-	return c.getStatus(ctx, id, false)
+	return c.getStatus(ctx, id, ordinaryStatus)
 }
 
 func (c *Client) GetStatusMetadata(ctx context.Context, id string) (*TTSResponse, int, error) {
-	return c.getStatus(ctx, id, CandidateAudioEnabled())
+	return c.getStatus(ctx, id, metadataStatus)
 }
 
-func (c *Client) getStatus(ctx context.Context, id string, metadataOnly bool) (*TTSResponse, int, error) {
+func (c *Client) getStatus(ctx context.Context, id string, mode statusMode) (*TTSResponse, int, error) {
 	if CandidateAudioEnabled() && !candidateRequest(c.apiURL, id) {
 		return nil, 0, ErrJobEndpoint
 	}
 	if strings.TrimSpace(id) == "" {
 		return nil, 0, ErrJobIdentity
 	}
-	return c.agentRequest(ctx, nil, "", id, metadataOnly)
+	return c.agentRequest(ctx, nil, "", id, mode)
 }
 
 // VerifyCredential deliberately omits the job ID so the probe cannot create work.
 func (c *Client) VerifyCredential(ctx context.Context) (*TTSResponse, int, error) {
-	return c.agentRequest(ctx, nil, "", "", false)
+	return c.agentRequest(ctx, nil, "", "", ordinaryStatus)
 }
 
 func (c *Client) agentRequest(ctx context.Context, input *SpeakRequest,
-	key, id string, metadataOnly bool,
+	key, id string, mode statusMode,
 ) (*TTSResponse, int, error) {
 	method, timeout := http.MethodGet, 15*time.Second
 	var guard, value string
@@ -241,6 +255,10 @@ func (c *Client) agentRequest(ctx context.Context, input *SpeakRequest,
 	if guard != "" {
 		req.Header.Set(guard, value)
 	}
+	if mode == phononStatus && id != "" && input == nil {
+		req.Header.Set("X-TTSBuddy-Polling", "assembly-v1")
+	}
+	metadataOnly := mode == metadataStatus && CandidateAudioEnabled()
 	if metadataOnly {
 		q := req.URL.Query()
 		q.Set("metadata_only", "true")
