@@ -112,8 +112,13 @@ Use `ttsbuddy voices` from the same installed CLI that will submit the request.
 Pass the voice ID and language from one row. If no voice is returned, check
 the live catalog with `--all`. The `--offline` inventory cannot confirm availability.
 Use `--language` with `--recommended` for the deployed language or locale default.
-Hosted selections are checked again before submission. If a saved voice has been
-removed, choose a current ID explicitly. Offline rows never authorize hosted work.
+The server verifies availability before reserving usage. For ordinary `speak`
+requests with explicit `--voice`, a base `--language` and `--speed` from 0.8 to
+1.5, the CLI can skip a separate catalog request when the canonical voice ID
+matches its submission ID. English, saved choices, speech controls, unrecognized pairs
+and custom endpoints still use discovery. Set `TTSBUDDY_FORCE_DISCOVERY=1` to restore
+the catalog check for every hosted selection. If a voice was removed, choose
+another ID explicitly. Offline rows never authorize hosted work.
 
 Online discovery reads the [public V1 catalog](https://www.ttsbuddy.com/api/v1/voices)
 without credentials. To browse all Spanish speakers, use `ttsbuddy voices --language es`.
@@ -129,7 +134,7 @@ language or `locale_defaults` for a region.
 
 Upgrade from 0.24.0 or earlier to keep using online discovery after V2 retires.
 Use `brew upgrade ngelik/tap/ttsbuddy`, replace the binary, or rerun the Go
-install command above. Each online invocation checks the current catalog.
+install command above. Each online `voices` invocation checks the current catalog.
 For example, `ttsbuddy voices --language ru --recommended --json` shows the
 current Russian default and its supported speeds. Use `ttsbuddy voices --language ru`
 to choose a replacement for a retired Russian style, then run
