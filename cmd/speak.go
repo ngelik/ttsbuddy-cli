@@ -302,7 +302,8 @@ func submitSpeech(ctx context.Context, cfg *config.ResolvedConfig, req api.Speak
 		return classifyTerminalResponse(resp, "")
 	}
 	refresh := !web && speakIdempotencyKey == "" && !randomKey && !flagJSON && !speakNoDownload
-	adaptive := !web && !req.Enabled() && (req.Language == "ko" || req.Language == "ar") &&
+	// The service validates the resolved voice and route. No client catalog copy.
+	adaptive := !web && !req.Enabled() &&
 		os.Getenv("TTSBUDDY_REPLAY_ONLY") != "true" && result.Status == http.StatusAccepted
 	return handleSpeakResponse(ctx, client, resp, result.Status, cfg, refresh, adaptive)
 }
@@ -395,10 +396,12 @@ func pollJob(ctx context.Context, client *api.Client, id string, cfg *config.Res
 			}
 		}
 		request := get
-		if window.adaptive && !watch {
+		if (window.adaptive || window.recoverRendering) && !watch {
 			request = client.GetSpeakStatus
 		}
+		sent := time.Now()
 		resp, status, err := request(ctx, id)
+		window.roundTrip = time.Since(sent)
 		switch {
 		case err != nil:
 			if e := jobProtocolError(err, id, action); e != nil {
