@@ -64,6 +64,10 @@ func TestHelperProcess(t *testing.T) {
 }
 
 func syntheticHostedCatalog() (*api.HostedCatalog, error) {
+	return syntheticCatalogWithEnglishEngine("hosted")
+}
+
+func syntheticCatalogWithEnglishEngine(englishEngine string) (*api.HostedCatalog, error) {
 	voices := api.CuratedVoices()
 	rows := make([]map[string]any, 0, len(voices))
 	for _, voice := range voices {
@@ -73,6 +77,7 @@ func syntheticHostedCatalog() (*api.HostedCatalog, error) {
 		}
 		wireID, engine := voice.ID, "hosted"
 		if api.IsEnglishVoice(voice.ID) {
+			engine = englishEngine
 			prefix := "af"
 			switch {
 			case voice.LocaleCode == "en-us" && voice.Gender == "Male":

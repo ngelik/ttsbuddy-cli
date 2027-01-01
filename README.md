@@ -113,12 +113,20 @@ Pass the voice ID and language from one row. If no voice is returned, check
 the live catalog with `--all`. The `--offline` inventory cannot confirm availability.
 Use `--language` with `--recommended` for the deployed language or locale default.
 The server verifies availability before reserving usage. For ordinary `speak`
-requests with explicit `--voice`, a base `--language` and `--speed` from 0.8 to
-1.5, the CLI can skip a separate catalog request when the canonical voice ID
-matches its submission ID. English, saved choices, speech controls, unrecognized pairs
-and custom endpoints still use discovery. Set `TTSBUDDY_FORCE_DISCOVERY=1` to restore
+requests with explicit `--voice`, base `--language` and `--speed`, the CLI can
+skip a separate catalog request for known exact pairs. The direct speed range
+is 0.7 to 1.5 for named English and multilingual speakers and 0.8 to 1.5 for
+Russian and shared style IDs. The CLI sends the same Nano code for each known
+English ID as discovery does. Saved choices, speech controls, regional tags,
+unrecognized pairs and custom endpoints still use discovery. Set `TTSBUDDY_FORCE_DISCOVERY=1` to restore
 the catalog check for every hosted selection. If a voice was removed, choose
 another ID explicitly. Offline rows never authorize hosted work.
+
+For fresh hosted text recordings the CLI can negotiate a first delay and one
+earlier status check with the service. A miss restores ordinary backoff and
+respects any longer cooldown. Set `TTSBUDDY_DISABLE_ADAPTIVE_V3=1` to use the
+previous polling protocol. Recovery and `status --watch` retain their own
+schedules.
 
 Online discovery reads the [public V1 catalog](https://www.ttsbuddy.com/api/v1/voices)
 without credentials. To browse all Spanish speakers, use `ttsbuddy voices --language es`.

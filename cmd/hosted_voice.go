@@ -60,18 +60,24 @@ func russianSpeedError() error {
 	return &exitError{code: 2, msg: "speed for ru_m and ru_f must be between 0.8 and 1.5"}
 }
 
-// The bundled identities only tell us whether public and wire spellings
-// coincide. The hosted API still verifies current availability and speed
-// before reserving usage. Regional tags can have different legacy payloads.
-// Keep slower requests on discovery because renderer speed floors differ.
-func directSpeechPair(cfg *config.ResolvedConfig, voice, language string, speed float64) bool {
+// Only skip discovery when the exact flags determine the same wire identity
+// and speed as the hosted catalog. The server still validates the current route.
+func directSpeechPair(cfg *config.ResolvedConfig, voice, language string, speed float64) string {
 	if cfg.APIURL != config.DefaultAPIURL || cfg.TTSAPIBaseURL != config.DefaultTTSAPIBaseURL ||
 		api.CandidateAudioEnabled() || os.Getenv("TTSBUDDY_FORCE_DISCOVERY") != "" ||
-		language == "en" || strings.Contains(language, "-") ||
-		!(speed >= 0.8 && speed <= api.AcceptedSpeedMax) {
-		return false
+		strings.Contains(language, "-") || !(speed >= 0.7 && speed <= api.AcceptedSpeedMax) {
+		return ""
 	}
-	return voice != "" && api.CanonicalVoiceID(voice) == voice && api.IsRetainedVoiceLanguagePair(voice, language)
+	if language == "en" {
+		return api.ExactNanoID(voice)
+	}
+	if speed < 0.8 && !strings.HasPrefix(voice, "voice:") {
+		return ""
+	}
+	if voice == "" || api.CanonicalVoiceID(voice) != voice || !api.IsRetainedVoiceLanguagePair(voice, language) {
+		return ""
+	}
+	return voice
 }
 
 func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig, voice, language string,

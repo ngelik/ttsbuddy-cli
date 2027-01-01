@@ -69,6 +69,7 @@ type TTSResponse struct {
 	// Poll is validated scheduling metadata. Never forward raw hints to CLI output.
 	Poll      *PollProgress `json:"-"`
 	PollTotal int           `json:"-"`
+	PollV3    bool          `json:"-"`
 }
 
 // Progress contains provider-backed job progress. Percent is absent when unknown.

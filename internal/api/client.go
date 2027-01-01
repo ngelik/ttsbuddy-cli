@@ -110,15 +110,25 @@ func parseJobResponse(resp *http.Response, requested string) (*TTSResponse, int,
 	// Keep generic error parsing and submission retries unchanged.
 	if r != nil {
 		if status == http.StatusAccepted || (requested != "" && status >= 400) {
-			if floor := RetryAfterHeader(resp); floor > 0 && (r.RetryAfterSeconds == nil || floor > *r.RetryAfterSeconds) {
-				r.RetryAfterSeconds = &floor
-			}
+			r.mergeRetryHeaders(resp.Header)
 		}
 		if requested == "" {
 			r.Poll = nil // Only a status GET can adjust backoff.
 		}
 	}
 	return r, status, err
+}
+
+func (r *TTSResponse) mergeRetryHeaders(headers http.Header) {
+	for _, raw := range headers.Values("Retry-After") {
+		if floor, ok := parseRetryAfter(raw, time.Now().UTC()); ok {
+			r.raisePollFloor(floor)
+		} else if r.PollV3 || r.Poll != nil && r.Poll.V3Seconds > 0 {
+			// An unknown cooldown invalidates only the optional hint.
+			r.PollV3, r.Poll = false, nil
+			r.raisePollFloor(5)
+		}
+	}
 }
 
 func closeBody(body io.ReadCloser) { _ = body.Close() }
@@ -154,7 +164,13 @@ func (c *Client) Speak(ctx context.Context, req SpeakRequest, key string) (*TTSR
 	if CandidateAudioEnabled() && !candidateRequest(c.apiURL, key) {
 		return nil, 0, ErrJobEndpoint
 	}
-	return c.agentRequest(ctx, &req, key, "", ordinaryStatus)
+	mode := ordinaryStatus
+	if c.apiURL == config.DefaultAPIURL && req.Source == "" && !req.Enabled() &&
+		!CandidateAudioEnabled() && os.Getenv("TTSBUDDY_REPLAY_ONLY") != "true" &&
+		os.Getenv("TTSBUDDY_DISABLE_ADAPTIVE_V3") == "" {
+		mode = adaptiveStatus
+	}
+	return c.agentRequest(ctx, &req, key, "", mode)
 }
 
 type statusMode uint8
@@ -163,12 +179,18 @@ const (
 	ordinaryStatus statusMode = iota
 	metadataStatus
 	phononStatus
+	adaptiveStatus
 )
 
 // GetSpeakStatus negotiates a scheduling hint for one active text submission.
 // Resume, metadata and download recovery calls use the ordinary status methods.
 func (c *Client) GetSpeakStatus(ctx context.Context, id string) (*TTSResponse, int, error) {
 	return c.getStatus(ctx, id, phononStatus)
+}
+
+// GetAdaptiveStatus follows a fresh, explicitly negotiated adaptive-v3 receipt.
+func (c *Client) GetAdaptiveStatus(ctx context.Context, id string) (*TTSResponse, int, error) {
+	return c.getStatus(ctx, id, adaptiveStatus)
 }
 
 func (c *Client) GetStatus(ctx context.Context, id string) (*TTSResponse, int, error) {
@@ -255,7 +277,10 @@ func (c *Client) agentRequest(ctx context.Context, input *SpeakRequest,
 	if guard != "" {
 		req.Header.Set(guard, value)
 	}
-	if mode == phononStatus && id != "" && input == nil {
+	if mode == adaptiveStatus {
+		req.Header.Set("X-TTSBuddy-Polling", "adaptive-v3")
+		req.Header.Set("X-TTSBuddy-Polling-Client", "cli")
+	} else if mode == phononStatus && id != "" && input == nil {
 		req.Header.Set("X-TTSBuddy-Polling", "adaptive-v2")
 	}
 	metadataOnly := mode == metadataStatus && CandidateAudioEnabled()
@@ -278,7 +303,23 @@ func (c *Client) agentRequest(ctx context.Context, input *SpeakRequest,
 	if probe {
 		return parseResponse(resp)
 	}
-	return taskResponse(resp, id, key, metadataOnly)
+	result, status, err := taskResponse(resp, id, key, metadataOnly)
+	if result != nil && mode == adaptiveStatus && status == http.StatusTooManyRequests {
+		// Fail closed even when a proxy supplies invalid or conflicting
+		// Retry-After fields. Preserve the same floor for error reporting.
+		result.raisePollFloor(5)
+		if input != nil {
+			result.mergeRetryHeaders(resp.Header)
+		}
+		var failure *APIResponseError
+		if errors.As(err, &failure) {
+			failure.Response.RetryAfterSeconds = result.RetryAfterSeconds
+		}
+	}
+	if result != nil && (mode != adaptiveStatus || input == nil) {
+		result.PollV3 = false
+	}
+	return result, status, err
 }
 
 const maxAudioSize = 500 << 20
