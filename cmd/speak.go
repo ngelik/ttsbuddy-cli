@@ -128,7 +128,7 @@ func speechSpinner(message string) *display.Spinner {
 }
 
 func validateSpeechSpeed(speed float64) error {
-	if speed < 0.5 || speed > 1.5 {
+	if !(speed >= api.AcceptedSpeedMin && speed <= api.AcceptedSpeedMax) {
 		return speechUsage("speed must be between 0.5 and 1.5 (got %.2f)", speed)
 	}
 	return nil
@@ -237,9 +237,14 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 	}
 
 	language = cmp.Or(language, config.DefaultLanguage)
-	voice, target, err := resolveSpeechVoice(cmd.Context(), resolved, voice, language, speed, defaulted, options)
-	if err != nil {
-		return err
+	target := language
+	changed := cmd.Flags().Changed
+	explicit := changed("voice") && changed("language") && changed("speed")
+	if !explicit || options.Enabled() || !directSpeechPair(resolved, voice, language, speed) {
+		voice, target, err = resolveSpeechVoice(cmd.Context(), resolved, voice, language, speed, defaulted, options)
+		if err != nil {
+			return err
+		}
 	}
 
 	ctx, stop := jobContext()

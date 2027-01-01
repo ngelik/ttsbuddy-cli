@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strings"
 
@@ -57,6 +58,20 @@ func russianUnavailableError() error {
 
 func russianSpeedError() error {
 	return &exitError{code: 2, msg: "speed for ru_m and ru_f must be between 0.8 and 1.5"}
+}
+
+// The bundled identities only tell us whether public and wire spellings
+// coincide. The hosted API still verifies current availability and speed
+// before reserving usage. Regional tags can have different legacy payloads.
+// Keep slower requests on discovery because renderer speed floors differ.
+func directSpeechPair(cfg *config.ResolvedConfig, voice, language string, speed float64) bool {
+	if cfg.APIURL != config.DefaultAPIURL || cfg.TTSAPIBaseURL != config.DefaultTTSAPIBaseURL ||
+		api.CandidateAudioEnabled() || os.Getenv("TTSBUDDY_FORCE_DISCOVERY") != "" ||
+		language == "en" || strings.Contains(language, "-") ||
+		!(speed >= 0.8 && speed <= api.AcceptedSpeedMax) {
+		return false
+	}
+	return voice != "" && api.CanonicalVoiceID(voice) == voice && api.IsRetainedVoiceLanguagePair(voice, language)
 }
 
 func resolveSubmissionVoice(ctx context.Context, settings *config.ResolvedConfig, voice, language string,
