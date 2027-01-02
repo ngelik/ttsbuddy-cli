@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,10 @@ import (
 // sockets or touching an installed user's config. The optional input is a
 // public V1 snapshot supplied by the release operator, never fetched here.
 func TestExplicitSpeechMatrix(t *testing.T) {
-	catalog := mustSyntheticHostedCatalog(t)
+	catalog, err := syntheticCatalogWithEnglishEngine("nano")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if file := os.Getenv("TTSBUDDY_TEST_PUBLIC_V1_FILE"); file != "" {
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -90,9 +94,9 @@ func TestExplicitSpeechMatrix(t *testing.T) {
 		}
 		return c
 	}
-	speak := func(v api.Voice, text string, force bool) (int, error) {
+	speak := func(v api.Voice, text string, speed float64, force bool) (int, error) {
 		t.Helper()
-		c := command([]string{"--voice", v.ID, "--language", v.LanguageCode, "--speed", "1.2"})
+		c := command([]string{"--voice", v.ID, "--language", v.LanguageCode, "--speed", strconv.FormatFloat(speed, 'f', -1, 64)})
 		resolvedCfg = &config.ResolvedConfig{APIURL: config.DefaultAPIURL, TTSAPIBaseURL: config.DefaultTTSAPIBaseURL, APIKey: "ttsb_fixture_only"}
 		mode := ""
 		if force {
@@ -112,7 +116,7 @@ func TestExplicitSpeechMatrix(t *testing.T) {
 	var timings, baseline []time.Duration
 	languages := map[string]bool{}
 	for _, v := range catalog.Voices {
-		durations := []int{10}
+		durations := []int{10, 60}
 		if !languages[v.LanguageCode] {
 			durations = []int{10, 20, 30, 60, 300, 600}
 		}
@@ -120,14 +124,21 @@ func TestExplicitSpeechMatrix(t *testing.T) {
 		for _, seconds := range durations {
 			// Input size proxy only, not a claim about synthesized duration.
 			text := strings.Repeat("word ", 2*seconds)
-			n, err := speak(v, text, true)
+			speed := 1.2
+			if seconds == 60 {
+				speed = 0.8
+				if strings.HasPrefix(v.ID, "voice:") {
+					speed = 0.7
+				}
+			}
+			n, err := speak(v, text, speed, true)
 			if err != nil || n != 1 {
 				t.Fatalf("discovery %s/%s: reads=%d err=%v", v.LanguageCode, v.ID, n, err)
 			}
 			oldBody, oldKey, oldPreparation := body, key, preparation
-			n, err = speak(v, text, false)
+			n, err = speak(v, text, speed, false)
 			wantReads := 0
-			if v.LanguageCode == "en" || !api.IsRetainedVoiceLanguagePair(v.ID, v.LanguageCode) {
+			if !api.IsRetainedVoiceLanguagePair(v.ID, v.LanguageCode) {
 				wantReads = 1
 			}
 			if err != nil || n != wantReads || body != oldBody || key == "" || key != oldKey {
@@ -148,7 +159,7 @@ func TestExplicitSpeechMatrix(t *testing.T) {
 		t.Logf("in-process %s preflight to POST p50=%v p95=%v", name, entries[len(entries)/2], entries[len(entries)*95/100])
 	}
 	withdrawn = true
-	n, err := speak(api.Voice{ID: "ru_f", LanguageCode: "ru"}, "fixture", false)
+	n, err := speak(api.Voice{ID: "ru_f", LanguageCode: "ru"}, "fixture", 1.2, false)
 	var failure *exitError
 	if !errors.As(err, &failure) || failure.reason != "VOICE_UNAVAILABLE" || n != 0 {
 		t.Fatalf("withdrawal: %v, reads=%d", err, n)
@@ -193,10 +204,15 @@ func TestExplicitSpeechDiscoveryBoundaries(t *testing.T) {
 		{"st_f3", "it", 1, false}, // dynamic backup only
 		{"voice:es-mx-lalo", "es-es", 1, false}, {"voice:es-mx-lalo", "es-mx", 1, false},
 		{"voice:es-mx-lalo", "es", 1, true}, {"voice:es-mx-new", "es", 1, false},
-		{"voice:en-us-heart", "en", 1, false}, {"nano:af_heart", "en", 1, false},
+		{"voice:en-us-heart", "en", 1, true}, {"nano:af_heart", "en", 1, true},
+		{"voice:en-us-adam", "en", .7, true}, {"voice:en-us-adam", "en", .69, false},
+		{"voice:en-us-heart", "en-us", 1, false}, {"voice:en-gb-heart", "en", 1, false},
+		{"voice:de-de-henrik", "de", .7, true}, {"voice:de-de-henrik", "de", .69, false},
+		{"voice:ar-bilal", "ar", .71, true}, {"voice:de-de-henrik", "fi", .7, false},
+		{"nano:am_heart", "en", 1, false}, {"nano:am_adam", "de", 1, false},
 		{"fake:af_heart", "en", 1, false}, {"VOICE:ES-MX-LALO", "es", 1, false},
 	} {
-		if got := directSpeechPair(&cfg, tc.id, tc.lang, tc.speed); got != tc.direct {
+		if got := directSpeechPair(&cfg, tc.id, tc.lang, tc.speed) != ""; got != tc.direct {
 			t.Errorf("%+v got %t", tc, got)
 		}
 	}
@@ -207,16 +223,16 @@ func TestExplicitSpeechDiscoveryBoundaries(t *testing.T) {
 	}
 	custom := cfg
 	custom.APIURL = "https://example.invalid/v1/agent-tts"
-	if directSpeechPair(&custom, "ru_m", "ru", 1) {
+	if directSpeechPair(&custom, "ru_m", "ru", 1) != "" {
 		t.Fatal("custom API must use discovery")
 	}
 	custom = cfg
 	custom.TTSAPIBaseURL = "https://example.invalid"
-	if directSpeechPair(&custom, "ru_m", "ru", 1) {
+	if directSpeechPair(&custom, "ru_m", "ru", 1) != "" {
 		t.Fatal("custom catalog must use discovery")
 	}
 	t.Setenv("TTSBUDDY_CANDIDATE_AUDIO_ORIGIN", "")
-	if directSpeechPair(&cfg, "ru_m", "ru", 1) {
+	if directSpeechPair(&cfg, "ru_m", "ru", 1) != "" {
 		t.Fatal("candidate must use discovery")
 	}
 }

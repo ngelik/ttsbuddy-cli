@@ -10,6 +10,7 @@ type pollWindow struct {
 	total            int
 	done             int
 	adaptive         bool
+	v3               bool
 	recoverRendering bool
 	observedTotal    int
 	checked          bool
@@ -27,10 +28,13 @@ func (w *pollWindow) next(previous time.Duration, resp *api.TTSResponse) (time.D
 		remaining := time.Until(w.originalDeadline)
 		w.originalDeadline = time.Time{}
 		floor, hint := nextStatusDelay(previous, resp)
-		// Only a fresh v2 response for the same part count can confirm
-		// the negotiated shorter floor on the speculative rendering GET.
-		if !w.recoverRendering || resp == nil || resp.Poll == nil ||
-			!resp.Poll.AdaptiveV2 || resp.Poll.Total != w.observedTotal {
+		// Honor a shorter floor on a miss only when the provider confirms
+		// the same protocol and part count. Never advance the original deadline.
+		fresh := w.recoverRendering && resp != nil && resp.Poll != nil && resp.Poll.Total == w.observedTotal
+		switch {
+		case fresh && w.v3 && resp.Poll.V3Seconds > 0 && resp.RetryAfterSeconds != nil:
+			floor, hint = time.Duration(*resp.RetryAfterSeconds)*time.Second, resp.RetryAfterSeconds
+		case !fresh || w.v3 || !resp.Poll.AdaptiveV2:
 			floor = max(floor, 5*time.Second)
 		}
 		w.recoverRendering = false
@@ -44,6 +48,11 @@ func (w *pollWindow) next(previous time.Duration, resp *api.TTSResponse) (time.D
 		w.cadence = 0
 	}
 	delay, hint := nextStatusDelay(previous, resp)
+	if w.v3 && delay < 5*time.Second {
+		// The ordinary service minimum still applies if a short first
+		// interval is followed by a missing, stale or malformed hint.
+		delay, hint = 5*time.Second, nil
+	}
 	first := !w.checked
 	w.checked = true
 	if w.adaptive && resp != nil && resp.PollTotal > 0 {
@@ -56,11 +65,25 @@ func (w *pollWindow) next(previous time.Duration, resp *api.TTSResponse) (time.D
 		return delay, hint
 	}
 	p := resp.Poll
+	if p.V3Seconds > 0 {
+		// A scheduled rendering check can arrive after more than one GET.
+		// The server verifies the observation and timing window. Limit one
+		// borrowed check across all phases, and honor a higher HTTP floor.
+		if !w.adaptive || !w.v3 || w.roundTrip > 2*time.Second ||
+			resp.RetryAfterSeconds == nil || *resp.RetryAfterSeconds != p.V3Seconds {
+			return delay, hint
+		}
+		w.cadence = delay
+		w.originalDeadline = time.Now().Add(w.cadence)
+		w.adaptive = false
+		w.recoverRendering = true
+		return time.Duration(p.V3Seconds) * time.Second, resp.RetryAfterSeconds
+	}
 	if p.AdaptiveV2 || p.AssemblyV1 {
 		// Rendering estimates apply only to the first pending result. A
 		// stalled job may still qualify on a new finalization observation.
 		final := p.Completed == p.Total
-		if !w.adaptive || !p.Explicit || (!first && !final) {
+		if !w.adaptive || w.v3 || !p.Explicit || (!first && !final) {
 			return delay, hint
 		}
 		if final {

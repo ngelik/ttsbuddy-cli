@@ -240,7 +240,9 @@ func runSpeak(cmd *cobra.Command, args []string) error {
 	target := language
 	changed := cmd.Flags().Changed
 	explicit := changed("voice") && changed("language") && changed("speed")
-	if !explicit || options.Enabled() || !directSpeechPair(resolved, voice, language, speed) {
+	if wire := directSpeechPair(resolved, voice, language, speed); explicit && !options.Enabled() && wire != "" {
+		voice = wire
+	} else {
 		voice, target, err = resolveSpeechVoice(cmd.Context(), resolved, voice, language, speed, defaulted, options)
 		if err != nil {
 			return err
@@ -348,17 +350,18 @@ func handleSpeakResponse(ctx context.Context, client *api.Client, resp *api.TTSR
 		return unknownJobStatus(resp.JobID)
 	}
 	renderTranslationMeta(resp)
-	return pollUntilComplete(ctx, client, resp.JobID, resp.RetryAfterSeconds, resolved, finish, statusAction, adaptive)
+	window := pollWindow{adaptive: adaptive, v3: adaptive && resp.PollV3, observedTotal: resp.PollTotal}
+	return pollUntilComplete(ctx, client, resp.JobID, resp.RetryAfterSeconds, resolved, finish, statusAction, window)
 }
 
-func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, initialDelay *int, resolved *config.ResolvedConfig, onCompleted func(*api.TTSResponse) error, recoveryAction func(string) *api.CLIAction, adaptive bool) error {
+func pollUntilComplete(ctx context.Context, client *api.Client, jobID string, initialDelay *int, resolved *config.ResolvedConfig, onCompleted func(*api.TTSResponse) error, recoveryAction func(string) *api.CLIAction, window pollWindow) error {
 	spin := speechSpinner("Queued job " + jobID[:min(len(jobID), 8)] + "...")
 	defer spin.Stop()
 	timeout, err := time.ParseDuration(resolved.PollTimeout)
 	if err != nil {
 		return invalidJobTimeout(resolved.PollTimeout).withJobAction(recoveryAction(jobID))
 	}
-	return pollJob(ctx, client, jobID, resolved, timeout, initialDelay, spin, onCompleted, recoveryAction, pollWindow{adaptive: adaptive})
+	return pollJob(ctx, client, jobID, resolved, timeout, initialDelay, spin, onCompleted, recoveryAction, window)
 }
 
 func invalidJobTimeout(value string) *exitError {
@@ -403,6 +406,9 @@ func pollJob(ctx context.Context, client *api.Client, id string, cfg *config.Res
 		request := get
 		if (window.adaptive || window.recoverRendering) && !watch {
 			request = client.GetSpeakStatus
+			if window.v3 {
+				request = client.GetAdaptiveStatus
+			}
 		}
 		sent := time.Now()
 		resp, status, err := request(ctx, id)

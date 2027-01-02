@@ -151,7 +151,7 @@ func runPhononPolling(t *testing.T, adaptive bool, transport pollTransport) {
 		}
 		finished++
 		return nil
-	}, statusAction, adaptive)
+	}, statusAction, pollWindow{adaptive: adaptive})
 	if err != nil || finished != 1 {
 		t.Fatalf("finished=%d err=%v", finished, err)
 	}

@@ -95,7 +95,7 @@ type englishVoiceSpec struct {
 	gender     string
 }
 
-// Legacy suffixes are for validation only. Public IDs always use the locale.
+// The Nano wire suffix and the English public ID describe the same speaker.
 var englishVoiceSpecs = func() []englishVoiceSpec {
 	var specs []englishVoiceSpec
 	for _, group := range []struct{ prefix, locale, gender, names string }{
@@ -136,10 +136,23 @@ func buildEnglishVoices() (map[string]Voice, map[string]englishVoiceSpec) {
 }
 
 // IsEnglishVoice recognizes neutral English IDs and known historical suffixes
-// for display and input normalization. Submission requires a live catalog.
+// for display and input normalization. This alone cannot authorize a selection.
 func IsEnglishVoice(id string) bool {
 	_, ok := englishVoiceID(id)
 	return ok
+}
+
+// ExactNanoID accepts only an exact current CLI spelling or its canonical
+// Nano wire spelling. Never infer a speaker from a historical provider suffix.
+// The hosted route still has to admit this exact speaker before reservation.
+func ExactNanoID(selected string) string {
+	for _, spec := range englishVoiceSpecs {
+		wire := "nano:" + spec.wireSuffix
+		if selected == englishPublicID(spec) || selected == wire {
+			return wire
+		}
+	}
+	return ""
 }
 
 // PublicVoiceID is a display projection only. Retired providers can still
